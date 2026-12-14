@@ -1033,6 +1033,9 @@ export function TranscriptViewer({
               <div
                 role="group"
                 aria-label="Choose speaker"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setSpeakerPickFor(null)
+                }}
                 className="flex flex-wrap items-center gap-2 border-b border-brand-subtle bg-brand-subtle px-4 py-2 text-small text-text-muted"
               >
                 <span>Speaker:</span>
