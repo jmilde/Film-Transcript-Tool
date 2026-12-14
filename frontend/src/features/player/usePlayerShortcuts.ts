@@ -1,12 +1,18 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { SKIP_SECONDS } from './PlayerControls'
-import { FINE_SKIP_SECONDS, isTypingTarget, ownsKey } from './shortcuts'
+import { FINE_SKIP_SECONDS, isTypingTarget, ownsKey } from '../shortcuts/shortcuts'
 import { SPEED_OPTIONS } from './usePlaybackSpeed'
 
-interface PlayerShortcutHandlers {
+interface PlayerSpeed {
   speed: number
   changeSpeed: (speed: number) => void
-  onShowShortcuts: () => void
+}
+
+/** The next speed option above (`+1`) or below (`-1`) `speed`, if any. */
+function stepSpeed(speed: number, direction: 1 | -1): number | undefined {
+  return direction === 1
+    ? SPEED_OPTIONS.find((s) => s > speed)
+    : [...SPEED_OPTIONS].reverse().find((s) => s < speed)
 }
 
 /**
@@ -21,12 +27,12 @@ interface PlayerShortcutHandlers {
  */
 export function usePlayerShortcuts(
   videoRef: RefObject<HTMLVideoElement | null>,
-  handlers: PlayerShortcutHandlers,
+  playerSpeed: PlayerSpeed,
 ) {
   // Read through a ref so the listener is attached once, yet always sees the
-  // current speed and callbacks.
-  const handlersRef = useRef(handlers)
-  handlersRef.current = handlers
+  // current speed.
+  const speedRef = useRef(playerSpeed)
+  speedRef.current = playerSpeed
 
   useEffect(() => {
     function skip(el: HTMLVideoElement, seconds: number) {
@@ -39,7 +45,11 @@ export function usePlayerShortcuts(
       if (isTypingTarget(e.target)) return
       const el = videoRef.current
       if (!el) return
-      const { speed, changeSpeed, onShowShortcuts } = handlersRef.current
+      const { speed, changeSpeed } = speedRef.current
+      const changeSpeedBy = (direction: 1 | -1) => {
+        const next = stepSpeed(speed, direction)
+        if (next !== undefined) changeSpeed(next)
+      }
 
       if (e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         if (ownsKey(e.target, e.code === 'Space' ? 'space' : 'arrow')) return
@@ -59,19 +69,17 @@ export function usePlayerShortcuts(
           el.pause()
           break
         case 'l':
-          if (el.paused) {
-            void el.play()
-          } else {
-            // Repeated L ramps the speed up, capped at the fastest option.
-            const faster = SPEED_OPTIONS.find((s) => s > speed)
-            if (faster !== undefined) changeSpeed(faster)
-          }
+          if (e.shiftKey) changeSpeedBy(1)
+          else if (el.paused) void el.play()
+          // Repeated L ramps the speed up, capped at the fastest option.
+          else changeSpeedBy(1)
           break
         case 'j':
-          skip(el, -SKIP_SECONDS)
-          break
-        case '?':
-          onShowShortcuts()
+          if (e.shiftKey) changeSpeedBy(-1)
+          // The NLE "opposite key brakes" convention: J slows a fast shuttle
+          // back towards 1×, and only skips back once at normal speed.
+          else if (!el.paused && speed > 1) changeSpeedBy(-1)
+          else skip(el, -SKIP_SECONDS)
           break
         default:
           return

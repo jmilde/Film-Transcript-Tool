@@ -18,14 +18,12 @@ afterEach(() => {
 function Harness({
   speed = 1,
   changeSpeed = () => {},
-  onShowShortcuts = () => {},
 }: {
   speed?: number
   changeSpeed?: (speed: number) => void
-  onShowShortcuts?: () => void
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  usePlayerShortcuts(videoRef, { speed, changeSpeed, onShowShortcuts })
+  usePlayerShortcuts(videoRef, { speed, changeSpeed })
   return (
     <>
       <video ref={videoRef} data-testid="video" />
@@ -103,13 +101,64 @@ describe('usePlayerShortcuts', () => {
     expect(video().currentTime).toBe(0)
   })
 
-  it('opens the shortcuts list on ?', () => {
-    const onShowShortcuts = vi.fn()
-    render(<Harness onShowShortcuts={onShowShortcuts} />)
+  it('J brakes a fast shuttle instead of skipping', () => {
+    const changeSpeed = vi.fn()
+    render(<Harness speed={1.5} changeSpeed={changeSpeed} />)
+    stubPlayback(video(), { paused: false })
+    video().currentTime = 50
 
-    fireEvent.keyDown(document, { key: '?' })
+    fireEvent.keyDown(document, { key: 'j' })
 
-    expect(onShowShortcuts).toHaveBeenCalledTimes(1)
+    expect(changeSpeed).toHaveBeenCalledWith(1.25)
+    expect(video().currentTime).toBe(50)
+  })
+
+  it('J skips back at 1× even while playing', () => {
+    const changeSpeed = vi.fn()
+    render(<Harness speed={1} changeSpeed={changeSpeed} />)
+    stubPlayback(video(), { paused: false })
+    video().currentTime = 50
+
+    fireEvent.keyDown(document, { key: 'j' })
+
+    expect(changeSpeed).not.toHaveBeenCalled()
+    expect(video().currentTime).toBe(45)
+  })
+
+  it('J skips back when paused, whatever the speed', () => {
+    const changeSpeed = vi.fn()
+    render(<Harness speed={2} changeSpeed={changeSpeed} />)
+    stubPlayback(video(), { paused: true })
+    video().currentTime = 50
+
+    fireEvent.keyDown(document, { key: 'j' })
+
+    expect(changeSpeed).not.toHaveBeenCalled()
+    expect(video().currentTime).toBe(45)
+  })
+
+  it('Shift+J slows down below 1×, Shift+L speeds up, even when paused', () => {
+    const changeSpeed = vi.fn()
+    render(<Harness speed={1} changeSpeed={changeSpeed} />)
+    stubPlayback(video(), { paused: true })
+    video().currentTime = 50
+
+    fireEvent.keyDown(document, { key: 'J', shiftKey: true })
+    expect(changeSpeed).toHaveBeenLastCalledWith(0.75)
+    fireEvent.keyDown(document, { key: 'L', shiftKey: true })
+    expect(changeSpeed).toHaveBeenLastCalledWith(1.25)
+    expect(play).not.toHaveBeenCalled()
+    expect(video().currentTime).toBe(50)
+  })
+
+  it('Shift+J stops at the slowest speed', () => {
+    const changeSpeed = vi.fn()
+    render(<Harness speed={0.5} changeSpeed={changeSpeed} />)
+    stubPlayback(video(), { paused: true })
+
+    fireEvent.keyDown(document, { key: 'J', shiftKey: true })
+
+    expect(changeSpeed).not.toHaveBeenCalled()
   })
 
   it('ignores keys while typing in a field', () => {

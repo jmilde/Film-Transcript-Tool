@@ -419,7 +419,14 @@ Play/Pause
 
 J / K / L
 
-Skip back 5s / Pause / Play (L again while playing speeds up)
+J: skip back 5s (while playing faster than 1×, slows down one step instead)
+K: pause
+L: play (again while playing speeds up)
+
+
+Shift + J / Shift + L
+
+One speed step slower (down to 0.5×) / faster, playing or paused
 
 
 Left / Right (Shift: 1s steps)
@@ -459,8 +466,9 @@ the arrow keys to a focused select or menu, which use those keys themselves.
 Shortcuts are discoverable in two ways:
 
 - hovering a player control shows a tooltip with its key
-- a keyboard button in the player controls (or `?`) opens a dialog listing
-  every shortcut
+- a keyboard button in the global header (or `?`, on any page) opens a
+  dialog listing the shortcuts that apply on the current page; playback and
+  transcript shortcuts are only listed in the video workspace
 
 Additional shortcuts may be added later.
 
