@@ -9,6 +9,7 @@ import { AuthProvider } from '../auth/AuthProvider'
 import { useDocumentPanelStore } from '../store/documentPanel'
 import { useSearchOverlayStore } from '../store/searchOverlay'
 import { useThemeStore } from '../store/theme'
+import { useShortcutsDialogStore } from '../store/shortcutsDialog'
 import { server } from '../test/server'
 
 const PROJECT_ID = 'p-1'
@@ -83,6 +84,7 @@ beforeEach(() => {
   useThemeStore.setState({ isDark: false })
   document.documentElement.classList.remove('dark')
   localStorage.clear()
+  useShortcutsDialogStore.setState({ isOpen: false })
   server.use(
     http.get(`http://localhost:8000/projects/${PROJECT_ID}/documents`, () => HttpResponse.json([])),
   )
@@ -128,7 +130,6 @@ describe('AppShell', () => {
 
     expect(screen.getByRole('link', { name: 'Film Transcript Tool' })).toHaveAttribute('href', '/')
   })
-
 
   it('keeps the document panel open across a route change', async () => {
     server.use(projectHandler())
@@ -229,6 +230,27 @@ describe('AppShell', () => {
     await userEvent.keyboard('{Meta>}f{/Meta}')
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('opens the shortcuts list from the header button, without playback keys off a video', async () => {
+    renderShell('/a')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Keyboard shortcuts' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    expect(within(dialog).getByText('Search')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Playback')).not.toBeInTheDocument()
+  })
+
+  it('opens the shortcuts list with ? on a video route, including playback keys', async () => {
+    server.use(projectHandler(), videoHandler())
+    renderShell(`/videos/${VIDEO_ID}`)
+    await screen.findByText('Documentary One')
+
+    await userEvent.keyboard('?')
+
+    const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    expect(within(dialog).getByText('Playback')).toBeInTheDocument()
   })
 
   it('disables Search and Ask when no project is in scope', async () => {

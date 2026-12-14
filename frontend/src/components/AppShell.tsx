@@ -1,17 +1,22 @@
 import { useEffect } from 'react'
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router'
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels'
-import { Clapperboard, Moon, Search as SearchIcon, Sun } from 'lucide-react'
+import { Clapperboard, Keyboard, Moon, Search as SearchIcon, Sun } from 'lucide-react'
 import { DocumentPanel } from '../features/documents/DocumentPanel'
 import { useProject } from '../api/hooks/useProjects'
 import { useVideo } from '../api/hooks/useVideos'
 import { useDocument } from '../api/hooks/useDocuments'
 import { useSearchOverlayStore } from '../store/searchOverlay'
 import { useThemeStore } from '../store/theme'
+import { useShortcutsDialogStore } from '../store/shortcutsDialog'
+import { isTypingTarget } from '../features/shortcuts/shortcuts'
+import { ShortcutsDialog } from '../features/shortcuts/ShortcutsDialog'
 import { SearchCommandPalette } from '../features/search/SearchCommandPalette'
 import { Breadcrumb } from './ui/Breadcrumb'
 import type { BreadcrumbItem } from './ui/Breadcrumb'
 import { Button } from './ui/Button'
+import { Kbd } from './ui/Kbd'
+import { Tooltip } from './ui/Tooltip'
 import { UserMenu } from './UserMenu'
 import { UploadTray } from './UploadTray'
 
@@ -110,6 +115,20 @@ export function AppShell() {
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [effectiveProjectId, openSearch])
 
+  // `?` opens the shortcuts list from any page (Shift+/ on US layouts, so
+  // Shift is allowed; ⌘/Ctrl/Alt combos and typing are left alone).
+  const setShortcutsOpen = useShortcutsDialogStore((s) => s.setOpen)
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key !== '?' || e.metaKey || e.ctrlKey || e.altKey) return
+      if (isTypingTarget(e.target)) return
+      e.preventDefault()
+      setShortcutsOpen(true)
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [setShortcutsOpen])
+
   const isDark = useThemeStore((s) => s.isDark)
   const toggleTheme = useThemeStore((s) => s.toggle)
 
@@ -160,6 +179,24 @@ export function AppShell() {
           >
             Ask
           </Button>
+          <Tooltip
+            side="bottom"
+            content={
+              <span className="flex items-center gap-2">
+                Keyboard shortcuts <Kbd>?</Kbd>
+              </span>
+            }
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Keyboard shortcuts"
+              aria-keyshortcuts="?"
+              onClick={() => setShortcutsOpen(true)}
+            >
+              <Keyboard className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </Tooltip>
           <Button variant="ghost" size="sm" aria-label="Toggle theme" onClick={() => toggleTheme()}>
             {isDark ? (
               <Sun className="h-4 w-4" aria-hidden="true" />
@@ -170,6 +207,7 @@ export function AppShell() {
           <UserMenu />
         </div>
       </header>
+      <ShortcutsDialog inVideoWorkspace={Boolean(videoId)} />
       {/* The docked document panel is its own "sidebar" — it has nothing to
           operate on outside a project (the Projects list) and would only
           duplicate the fullscreen document page's own layout while looking

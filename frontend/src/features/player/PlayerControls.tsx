@@ -5,7 +5,6 @@ import { Kbd } from '../../components/ui/Kbd'
 import { Tooltip } from '../../components/ui/Tooltip'
 import type { ReactElement } from 'react'
 import {
-  Keyboard as KeyboardIcon,
   Pause as PauseIcon,
   Play as PlayIcon,
   SkipBack as SkipBackIcon,
@@ -27,10 +26,10 @@ interface PlayerControlsProps {
   onSpeedChange: (speed: number) => void
   /**
    * Set by the workspace player, whose keyboard shortcuts are live: buttons
-   * then show a tooltip naming their key, plus a button opening the
-   * shortcuts dialog. Omitted by `ClipPreviewPlayer`, which has no shortcuts.
+   * then show a tooltip naming their key. Omitted by `ClipPreviewPlayer`,
+   * which has no shortcuts.
    */
-  onShowShortcuts?: () => void
+  shortcutHints?: boolean
 }
 
 /** A control's hover hint: a styled tooltip with its key when shortcuts are
@@ -78,9 +77,9 @@ export function PlayerControls({
   onTogglePlay,
   onSkip,
   onSpeedChange,
-  onShowShortcuts,
+  shortcutHints = false,
 }: PlayerControlsProps) {
-  const hints = onShowShortcuts !== undefined
+  const hints = shortcutHints
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -127,19 +126,6 @@ export function PlayerControls({
           options={SPEED_SELECT_OPTIONS}
           className="px-2 py-1 text-small font-semibold"
         />
-        {onShowShortcuts && (
-          <Hint label="Keyboard shortcuts" keys={['?']} enabled>
-            <button
-              type="button"
-              aria-label="Keyboard shortcuts"
-              aria-keyshortcuts="?"
-              onClick={onShowShortcuts}
-              className="rounded-lg p-1.5 text-text-muted hover:bg-glass"
-            >
-              <KeyboardIcon className="h-5 w-5" />
-            </button>
-          </Hint>
-        )}
       </div>
       <div className="flex justify-between font-mono text-small text-text-muted">
         <span>{formatTime(currentTime)}</span>

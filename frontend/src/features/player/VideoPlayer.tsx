@@ -1,10 +1,9 @@
-import { useState, type RefObject } from 'react'
+import type { RefObject } from 'react'
 import { usePlaybackStore } from '../../store/playback'
 import { PlayerControls } from './PlayerControls'
 import { usePlaybackSpeed } from './usePlaybackSpeed'
 import { useFullscreen } from './useFullscreen'
 import { usePlayerShortcuts } from './usePlayerShortcuts'
-import { ShortcutsDialog } from './ShortcutsDialog'
 import { Tooltip } from '../../components/ui/Tooltip'
 import { Kbd } from '../../components/ui/Kbd'
 import { Maximize as MaximizeIcon, Minimize as MinimizeIcon } from 'lucide-react'
@@ -30,12 +29,7 @@ export function VideoPlayer({ src, videoRef }: PlayerProps) {
   const setPlaying = usePlaybackStore((s) => s.setPlaying)
   const { speed, changeSpeed } = usePlaybackSpeed(videoRef)
   const { isFullscreen, toggleFullscreen } = useFullscreen(videoRef)
-  const [shortcutsOpen, setShortcutsOpen] = useState(false)
-  usePlayerShortcuts(videoRef, {
-    speed,
-    changeSpeed,
-    onShowShortcuts: () => setShortcutsOpen(true),
-  })
+  usePlayerShortcuts(videoRef, { speed, changeSpeed })
 
   function togglePlay() {
     const el = videoRef.current
@@ -101,10 +95,9 @@ export function VideoPlayer({ src, videoRef }: PlayerProps) {
           onTogglePlay={togglePlay}
           onSkip={skip}
           onSpeedChange={changeSpeed}
-          onShowShortcuts={() => setShortcutsOpen(true)}
+          shortcutHints
         />
       </div>
-      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
   )
 }
