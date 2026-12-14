@@ -1,9 +1,51 @@
-import { useEffect, useRef, useState } from 'react'
-import { EditorContent, useEditor } from '@tiptap/react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
+import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
+import { Node as PMNode } from '@tiptap/pm/model'
+import { TextSelection } from '@tiptap/pm/state'
+import {
+  ChevronDown as ChevronDownIcon,
+  ChevronUp as ChevronUpIcon,
+  X as CloseIcon,
+  MessageSquare as CommentIcon,
+  Copy as CopyIcon,
+  FileText as DocumentIcon,
+  Highlighter as HighlighterIcon,
+  Play as PlayIcon,
+  Search as SearchIcon,
+  UserRound as SpeakerIcon,
+} from 'lucide-react'
+import { api, unwrap } from '../../api/client'
+import type { Speaker } from '../../api/hooks/useSpeakers'
 import type { Token, Transcript } from '../../api/hooks/useTranscripts'
+import {
+  reassignRangeSpeaker,
+  setParagraphBreak,
+  splitSegment,
+  updateSegment,
+} from '../../api/hooks/useTranscripts'
+import { transcriptAnchor, useCreateComment } from '../../api/hooks/useComments'
+import type { Comment } from '../../api/hooks/useComments'
+import { useCommentsStore } from '../../store/comments'
+import { useSelectionStore } from '../../store/selection'
+import { useDocumentPanelStore } from '../../store/documentPanel'
+import { usePlaybackStore } from '../../store/playback'
+import { SelectionToolbar } from '../toolbar/SelectionToolbar'
+import type { ToolbarAction } from '../toolbar/SelectionToolbar'
+import { formatTime } from '../player/format'
+import { speakerLabel } from '../transcript/speakerLabel'
 import { normalizeText, transcriptToDoc } from './transcriptDoc'
-import { nowPlayingKey, speakerLabelsKey, transcriptExtensions } from './transcriptExtensions'
+import {
+  REINDEX_META,
+  STRUCTURE_META,
+  nowPlayingKey,
+  overlaysKey,
+  speakerLabelsKey,
+  transcriptExtensions,
+  wordRanges,
+} from './transcriptExtensions'
+import type { StructureHandlers, WordRange } from './transcriptExtensions'
 
 const SAVE_DEBOUNCE_MS = 1000
 const FROM_SERVER = 'transcriptEditorFromServer'
@@ -16,46 +58,81 @@ export interface ReplaceRangeInput {
 
 interface TranscriptEditorProps {
   transcript: Transcript
-  speakerNames: Map<string, string>
+  speakers: Speaker[] | undefined
+  comments?: Comment[] | undefined
   canEdit: boolean
   currentTime: number
+  videoId: string
   onPlayFrom: (seconds: number) => void
+  onPlaySelection: (start: number, end: number) => void
   /** Persists one paragraph's text (`POST /tokens/replace`); returns the
    * paragraph's tokens afterwards. Injected so the dev spike page can run
    * without a backend. */
   replaceRange: (input: ReplaceRangeInput) => Promise<Token[]>
+  /** Fetches the current transcript — used after structural changes
+   * (paragraphs, speakers), which rebuild the document from the server. */
+  reloadTranscript: () => Promise<Transcript | undefined>
   onSaved?: () => void
 }
 
-type SaveStatus = 'saved' | 'saving' | 'error'
+type Status = 'saved' | 'saving' | 'working' | 'error'
+
+interface SelectionInfo {
+  from: number
+  to: number
+  text: string
+  words: WordRange[]
+}
+
+function wordsIn(editor: Editor, from: number, to: number): WordRange[] {
+  return wordRanges(editor.state.doc).filter((w) => w.to > from && w.from < to)
+}
+
+async function setHighlight(tokenId: string, isHighlighted: boolean) {
+  return unwrap(
+    await api.PATCH('/tokens/{token_id}/highlight', {
+      params: { path: { token_id: tokenId } },
+      body: { is_highlighted: isHighlighted },
+    }),
+  )
+}
 
 /**
  * SPIKE — a free-typing transcript editor (TipTap) over the structured model.
  *
- * The user types freely; every ~1s of idle, each paragraph whose text differs
- * from what the server last confirmed is sent as one range-replace, bounded by
- * the paragraph's first/last token ids. The server diffs old vs new words, so
- * edits, splits, merges, inserts and deletes inside a paragraph all go through
- * that one call and unchanged words keep their tokens and timing. The editor
- * itself is the optimistic state; responses only refresh token marks and the
- * paragraph's bounding ids, without touching the text or the selection.
- * Paragraph structure (Enter / joining paragraphs) is locked in this phase.
+ * Text: the user types freely; ~1s after typing stops, each paragraph whose
+ * text differs from what the server last confirmed is saved as one
+ * range-replace bounded by its first/last token ids. The server diffs old vs
+ * new words, so unchanged words keep their tokens and timing. Responses only
+ * re-apply token marks, never text, so the cursor doesn't move.
+ *
+ * Structure: Enter, joining paragraphs, and speaker changes first save any
+ * pending text, then call the segment endpoints, then rebuild the document
+ * from the server and put the cursor back by token id.
  */
 export function TranscriptEditor({
   transcript,
-  speakerNames,
+  speakers,
+  comments,
   canEdit,
   currentTime,
+  videoId,
   onPlayFrom,
+  onPlaySelection,
   replaceRange,
+  reloadTranscript,
   onSaved,
 }: TranscriptEditorProps) {
-  const [status, setStatus] = useState<SaveStatus>('saved')
-  const inFlight = useRef(new Set<string>())
+  const [status, setStatus] = useState<Status>('saved')
+  const pending = useRef(new Map<string, Promise<void>>())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorRef = useRef<Editor | null>(null)
-  const callbacks = useRef({ replaceRange, onSaved, onPlayFrom })
-  callbacks.current = { replaceRange, onSaved, onPlayFrom }
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const callbacks = useRef({ replaceRange, onSaved, onPlayFrom, reloadTranscript })
+  callbacks.current = { replaceRange, onSaved, onPlayFrom, reloadTranscript }
+  const handlers = useRef<StructureHandlers>({ onEnter: () => {}, onJoin: () => {} })
+
+  // ----- text save loop ------------------------------------------------------
 
   function schedule() {
     if (timer.current) clearTimeout(timer.current)
@@ -68,34 +145,52 @@ export function TranscriptEditor({
     editor.state.doc.forEach((node) => {
       const { key, firstTokenId, lastTokenId, savedText } = node.attrs as Record<string, string>
       const text = normalizeText(node.textContent)
-      if (text === savedText || inFlight.current.has(key) || !firstTokenId || !lastTokenId) return
-      inFlight.current.add(key)
+      if (text === savedText || pending.current.has(key) || !firstTokenId || !lastTokenId) return
       setStatus('saving')
-      callbacks.current
+      const request = callbacks.current
         .replaceRange({ startTokenId: firstTokenId, endTokenId: lastTokenId, text })
         .then((tokens) => reconcile(key, text, tokens))
         .catch(() => setStatus('error'))
         .finally(() => {
-          inFlight.current.delete(key)
-          if (inFlight.current.size === 0) setStatus((s) => (s === 'error' ? s : 'saved'))
+          pending.current.delete(key)
+          if (pending.current.size === 0) setStatus((s) => (s === 'saving' ? 'saved' : s))
         })
+      pending.current.set(key, request)
     })
   }
 
-  /** Folds a save response back in without touching text or selection: re-marks
-   * each word with its (possibly new) token, and refreshes the paragraph's
-   * bounding ids. If the user kept typing meanwhile, only the ids are updated
-   * and another save is scheduled. */
+  function isDirty() {
+    const editor = editorRef.current
+    if (!editor) return false
+    let dirty = false
+    editor.state.doc.forEach((node) => {
+      if (normalizeText(node.textContent) !== node.attrs.savedText) dirty = true
+    })
+    return dirty
+  }
+
+  /** Saves every pending paragraph now and waits until all are confirmed. */
+  async function saveAll() {
+    if (timer.current) clearTimeout(timer.current)
+    for (let i = 0; i < 5; i++) {
+      flush()
+      const inFlight = [...pending.current.values()]
+      if (inFlight.length === 0 && !isDirty()) return
+      await Promise.allSettled(inFlight)
+    }
+  }
+
+  /** Folds a save response back in without touching text or selection. */
   function reconcile(key: string, sent: string, tokens: Token[]) {
     const editor = editorRef.current
     if (!editor) return
     const { state } = editor
-    let target: { pos: number; node: typeof state.doc } | null = null
+    let pos = -1
     state.doc.forEach((node, offset) => {
-      if (node.attrs.key === key) target = { pos: offset, node }
+      if (node.attrs.key === key) pos = offset
     })
-    if (!target) return
-    const { pos, node } = target as { pos: number; node: typeof state.doc }
+    if (pos < 0) return
+    const node = state.doc.child(state.doc.resolve(pos).index())
     const tokenType = state.schema.marks.token
     const tr = state.tr
     tr.setNodeMarkup(pos, undefined, {
@@ -108,7 +203,6 @@ export function TranscriptEditor({
     if (current === sent && tokens.length > 0) {
       const start = pos + 1
       tr.removeMark(start, start + node.content.size, tokenType)
-      // Word ranges in the paragraph's actual text (which may hold extra spaces).
       let i = 0
       for (const match of node.textContent.matchAll(/\S+/g)) {
         const token = tokens[i++]
@@ -117,28 +211,174 @@ export function TranscriptEditor({
         tr.addMark(
           from,
           from + match[0].length,
-          tokenType.create({ id: token.id, start: token.start_time, end: token.end_time }),
+          tokenType.create({
+            id: token.id,
+            start: token.start_time,
+            end: token.end_time,
+            segmentId: token.segment_id,
+            highlighted: token.is_highlighted,
+          }),
         )
       }
     } else if (current !== sent) {
       schedule()
     }
-    tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true)
+    tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true).setMeta(REINDEX_META, true)
     editor.view.dispatch(tr)
     callbacks.current.onSaved?.()
   }
 
+  // ----- structural changes ------------------------------------------------
+
+  /** Rebuilds the doc from the server, keeping scroll, and puts the cursor at
+   * the start of `focusTokenId` (if given). */
+  async function reloadDoc(focusTokenId?: string) {
+    const editor = editorRef.current
+    const fresh = await callbacks.current.reloadTranscript()
+    if (!editor || !fresh) return
+    const top = scrollRef.current?.scrollTop ?? 0
+    const doc = PMNode.fromJSON(editor.schema, transcriptToDoc(fresh))
+    const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content)
+    const focus = focusTokenId ? wordRanges(tr.doc).find((w) => w.id === focusTokenId) : null
+    if (focus) tr.setSelection(TextSelection.create(tr.doc, focus.from))
+    tr.setMeta(STRUCTURE_META, true)
+      .setMeta(FROM_SERVER, true)
+      .setMeta(REINDEX_META, true)
+      .setMeta('addToHistory', false)
+    editor.view.dispatch(tr)
+    if (scrollRef.current) scrollRef.current.scrollTop = top
+  }
+
+  /** Runs a structural change: save text first, lock editing, then reload. */
+  async function structural(run: () => Promise<string | undefined | void>) {
+    const editor = editorRef.current
+    if (!editor) return
+    setStatus('working')
+    editor.setEditable(false)
+    try {
+      await saveAll()
+      const focus = await run()
+      await reloadDoc(typeof focus === 'string' ? focus : undefined)
+      setStatus('saved')
+    } catch {
+      setStatus('error')
+    } finally {
+      // Locking editing blurs the editor; give focus back once it's editable
+      // again so the next keystroke (e.g. Backspace to undo the split) lands.
+      editor.setEditable(canEditRef.current)
+      if (canEditRef.current) editor.view.focus()
+    }
+  }
+  const canEditRef = useRef(canEdit)
+  canEditRef.current = canEdit
+
+  function paragraphAt(pos: number) {
+    const editor = editorRef.current!
+    const $pos = editor.state.doc.resolve(pos)
+    const index = $pos.index(0)
+    return { index, node: editor.state.doc.child(index), start: $pos.start(1), end: $pos.end(1) }
+  }
+
+  handlers.current = {
+    onEnter: () =>
+      void structural(async () => {
+        const editor = editorRef.current!
+        const pos = editor.state.selection.from
+        const { start, end } = paragraphAt(pos)
+        const words = wordRanges(editor.state.doc).filter((w) => w.from >= start && w.to <= end)
+        // The word under or after the cursor starts the new paragraph.
+        const index = words.findIndex((w) => pos < w.to)
+        if (index <= 0) return
+        const word = words[index]
+        if (!word.segmentId) return
+        if (words[index - 1].segmentId !== word.segmentId) {
+          await setParagraphBreak(word.segmentId, true)
+        } else {
+          await splitSegment(word.segmentId, word.id, true)
+        }
+        return word.id
+      }),
+    onJoin: (direction) =>
+      void structural(async () => {
+        const editor = editorRef.current!
+        const { index } = paragraphAt(editor.state.selection.from)
+        const second = direction === 'backward' ? index : index + 1
+        if (second <= 0 || second >= editor.state.doc.childCount) return
+        const firstNode = editor.state.doc.child(second - 1)
+        const secondNode = editor.state.doc.child(second)
+        let offset = 0
+        for (let i = 0; i < second; i++) offset += editor.state.doc.child(i).nodeSize
+        const words = wordRanges(editor.state.doc).filter(
+          (w) => w.from > offset && w.to < offset + secondNode.nodeSize,
+        )
+        const segmentIds = [...new Set(words.map((w) => w.segmentId).filter(Boolean))] as string[]
+        if (segmentIds.length === 0) return
+        if (firstNode.attrs.speakerId === secondNode.attrs.speakerId) {
+          await setParagraphBreak(segmentIds[0], false)
+        } else {
+          // Joining across speakers credits the second paragraph to the first's speaker.
+          for (const segmentId of segmentIds) {
+            await updateSegment(segmentId, {
+              speaker_id: firstNode.attrs.speakerId as string | null,
+              starts_paragraph: false,
+            })
+          }
+        }
+        return words[0]?.id
+      }),
+  }
+
+  /** The speaker picker above a block reassigns every paragraph in it. */
+  function changeBlockSpeaker(paragraphOffset: number, speakerId: string | null) {
+    void structural(async () => {
+      const editor = editorRef.current!
+      const { doc } = editor.state
+      const first = doc.resolve(paragraphOffset).index(0)
+      const blockSpeaker = doc.child(first).attrs.speakerId as string | null
+      let end = first
+      while (end + 1 < doc.childCount && doc.child(end + 1).attrs.speakerId === blockSpeaker) end++
+      let from = 0
+      for (let i = 0; i < first; i++) from += doc.child(i).nodeSize
+      let to = from
+      for (let i = first; i <= end; i++) to += doc.child(i).nodeSize
+      const words = wordRanges(doc).filter((w) => w.from >= from && w.to <= to)
+      const segmentIds = [...new Set(words.map((w) => w.segmentId).filter(Boolean))] as string[]
+      for (const segmentId of segmentIds) await updateSegment(segmentId, { speaker_id: speakerId })
+    })
+  }
+
+  // ----- editor --------------------------------------------------------------
+
   const editor = useEditor(
     {
-      extensions: transcriptExtensions,
+      extensions: transcriptExtensions(handlers),
+      // Re-render only via the `useEditorState` selectors below, not on every
+      // keystroke/playback transaction.
+      shouldRerenderOnTransaction: false,
       content: transcriptToDoc(transcript),
       editable: canEdit,
       editorProps: {
         attributes: { class: 'outline-none px-4 py-2', spellcheck: 'false' },
         handleDoubleClick(view, pos) {
-          const marks = view.state.doc.resolve(pos).marks()
-          const token = marks.find((m) => m.type.name === 'token')
+          const token = view.state.doc
+            .resolve(pos)
+            .marks()
+            .find((m) => m.type.name === 'token')
           if (token) callbacks.current.onPlayFrom(token.attrs.start as number)
+          return false
+        },
+        handleClick(view, pos) {
+          // A click inside a commented range selects that comment.
+          const overlay = overlaysKey.getState(view.state)?.overlay
+          if (!overlay) return false
+          const words = wordRanges(view.state.doc)
+          const byId = new Map(words.map((w) => [w.id, w]))
+          const hit = overlay.comments.find((c) => {
+            const s = byId.get(c.startTokenId)
+            const e = byId.get(c.endTokenId)
+            return s && e && pos >= s.from && pos <= e.to
+          })
+          useCommentsStore.getState().select(hit?.id ?? null)
           return false
         },
       },
@@ -155,8 +395,7 @@ export function TranscriptEditor({
   )
 
   // Tracks the live instance (not set from `onCreate`/`onDestroy`: React's dev
-  // double-mount destroys the first instance after the second is created,
-  // which left the save loop pointing at nothing).
+  // double-mount destroys the first instance after the second is created).
   useEffect(() => {
     editorRef.current = editor
   }, [editor])
@@ -166,27 +405,436 @@ export function TranscriptEditor({
     if (editor && editor.isEditable !== canEdit) editor.setEditable(canEdit)
   }, [editor, canEdit])
 
+  // ----- overlays ------------------------------------------------------------
+
+  const autoFollow = usePlaybackStore((s) => s.autoFollow)
+  const setAutoFollow = usePlaybackStore((s) => s.setAutoFollow)
   useEffect(() => {
     if (!editor) return
     editor.view.dispatch(editor.state.tr.setMeta(nowPlayingKey, currentTime))
-  }, [editor, currentTime])
+    if (!autoFollow || editor.isFocused) return
+    const el = scrollRef.current?.querySelector('[data-now-playing]')
+    const box = scrollRef.current?.getBoundingClientRect()
+    if (!el || !box) return
+    const r = el.getBoundingClientRect()
+    if (r.top < box.top || r.bottom > box.bottom) el.scrollIntoView({ block: 'center' })
+  }, [editor, currentTime, autoFollow])
 
+  const speakerNames = useMemo(
+    () => new Map((speakers ?? []).map((s) => [s.id, speakerLabel(s)])),
+    [speakers],
+  )
+  const changeBlockSpeakerRef = useRef(changeBlockSpeaker)
+  changeBlockSpeakerRef.current = changeBlockSpeaker
   useEffect(() => {
     if (!editor) return
-    editor.view.dispatch(editor.state.tr.setMeta(speakerLabelsKey, speakerNames))
-  }, [editor, speakerNames])
+    editor.view.dispatch(
+      editor.state.tr.setMeta(speakerLabelsKey, {
+        names: speakerNames,
+        options: (speakers ?? []).map((s) => ({ id: s.id, label: speakerLabel(s) })),
+        editable: canEdit,
+        onChange: (offset: number, id: string | null) => changeBlockSpeakerRef.current(offset, id),
+      }),
+    )
+  }, [editor, speakerNames, speakers, canEdit])
+
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [currentMatch, setCurrentMatch] = useState(0)
+  const selectedCommentId = useCommentsStore((s) => s.hoveredId ?? s.selectedId)
+  const commentRanges = useMemo(
+    () =>
+      (comments ?? []).flatMap((c) => {
+        const anchor = transcriptAnchor(c)
+        return anchor && anchor.transcript_id === transcript.id
+          ? [
+              {
+                id: c.id,
+                startTokenId: anchor.start_token_id,
+                endTokenId: anchor.end_token_id,
+                resolved: c.resolved,
+              },
+            ]
+          : []
+      }),
+    [comments, transcript.id],
+  )
+  useEffect(() => {
+    if (!editor) return
+    editor.view.dispatch(
+      editor.state.tr.setMeta(overlaysKey, {
+        comments: commentRanges,
+        activeCommentId: selectedCommentId,
+        searchQuery: searchOpen ? searchQuery : '',
+        currentMatch,
+      }),
+    )
+    if (searchOpen && searchQuery) {
+      scrollRef.current?.querySelector('[data-current-match]')?.scrollIntoView({ block: 'center' })
+    }
+  }, [editor, commentRanges, selectedCommentId, searchOpen, searchQuery, currentMatch])
+  const matchCount = useEditorState({
+    editor,
+    selector: ({ editor }) =>
+      editor ? (overlaysKey.getState(editor.state)?.matches.length ?? 0) : 0,
+  })
+  function stepMatch(delta: number) {
+    if (!matchCount) return
+    setCurrentMatch((i) => (i + delta + matchCount) % matchCount)
+  }
+
+  // A comments-panel "jump to range": select and reveal it.
+  const revealRequest = useSelectionStore((s) => s.revealRequest)
+  useEffect(() => {
+    if (!editor || !revealRequest || revealRequest.transcriptId !== transcript.id) return
+    const range = useSelectionStore.getState().range
+    const words = wordRanges(editor.state.doc)
+    const byId = new Map(words.map((w) => [w.id, w]))
+    const target = byId.get(revealRequest.tokenId)
+    if (!target) return
+    let from = target.from
+    let to = target.to
+    if (range && range.transcriptId === transcript.id) {
+      const a = byId.get(range.anchorTokenId)
+      const b = byId.get(range.focusTokenId)
+      if (a && b) {
+        from = Math.min(a.from, b.from)
+        to = Math.max(a.to, b.to)
+      }
+    }
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)),
+    )
+    scrollRef.current
+      ?.querySelector(`[data-token-id="${revealRequest.tokenId}"]`)
+      ?.scrollIntoView({ block: 'center' })
+  }, [editor, revealRequest, transcript.id])
+
+  // ----- selection popup -----------------------------------------------------
+
+  const selection = useEditorState<SelectionInfo | null>({
+    editor,
+    selector: ({ editor }) => {
+      if (!editor) return null
+      const { from, to, empty } = editor.state.selection
+      if (empty) return null
+      const words = wordsIn(editor, from, to)
+      if (words.length === 0) return null
+      return { from, to, text: normalizeText(editor.state.doc.textBetween(from, to, ' ')), words }
+    },
+  })
+  const [commentDraft, setCommentDraft] = useState<string | null>(null)
+  const [speakerPick, setSpeakerPick] = useState(false)
+  const createComment = useCreateComment(transcript.id)
+  const queueInsert = useDocumentPanelStore((s) => s.queueInsert)
+
+  /** The selection's first/last token after saving pending text, so actions
+   * that anchor to token ids never use a word that isn't saved yet. */
+  async function savedSelectionEnds() {
+    await saveAll()
+    const editor = editorRef.current
+    if (!editor) return null
+    const { from, to } = editor.state.selection
+    const words = wordsIn(editor, from, to)
+    return words.length ? { first: words[0], last: words[words.length - 1], words } : null
+  }
+
+  const allHighlighted = useEditorState({
+    editor,
+    selector: ({ editor }) => {
+      if (!editor || editor.state.selection.empty) return false
+      const { from, to } = editor.state.selection
+      let all = true
+      let any = false
+      editor.state.doc.nodesBetween(from, to, (node) => {
+        const mark = node.marks.find((m) => m.type.name === 'token')
+        if (!node.isText || !mark) return
+        any = true
+        if (!mark.attrs.highlighted) all = false
+      })
+      return any && all
+    },
+  })
+
+  async function toggleHighlight() {
+    const ends = await savedSelectionEnds()
+    const editor = editorRef.current
+    if (!ends || !editor) return
+    const next = !allHighlighted
+    await Promise.all(ends.words.map((w) => setHighlight(w.id, next)))
+    const tr = editor.state.tr
+    const tokenType = editor.schema.marks.token
+    for (const w of ends.words) {
+      const mark = editor.state.doc
+        .resolve(w.from + 1)
+        .marks()
+        .find((m) => m.type === tokenType)
+      if (!mark) continue
+      tr.removeMark(w.from, w.to, tokenType)
+      tr.addMark(w.from, w.to, tokenType.create({ ...mark.attrs, highlighted: next }))
+    }
+    tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true).setMeta(REINDEX_META, true)
+    editor.view.dispatch(tr)
+  }
+
+  function clearSelection() {
+    const editor = editorRef.current
+    if (!editor) return
+    const { to } = editor.state.selection
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, to)))
+    setCommentDraft(null)
+    setSpeakerPick(false)
+  }
+
+  const actions: ToolbarAction[] = []
+  if (selection) {
+    const first = selection.words[0]
+    const last = selection.words[selection.words.length - 1]
+    actions.push(
+      {
+        id: 'play',
+        icon: PlayIcon,
+        label: 'Play selection',
+        variant: 'primary',
+        onClick: () => onPlaySelection(first.start, last.end),
+      },
+      {
+        id: 'copy',
+        icon: CopyIcon,
+        label: 'Copy',
+        onClick: () => void navigator.clipboard?.writeText(selection.text),
+      },
+    )
+    if (canEdit) {
+      actions.push(
+        {
+          id: 'highlight',
+          icon: HighlighterIcon,
+          label: allHighlighted ? 'Remove highlight' : 'Highlight',
+          variant: 'highlighted',
+          active: allHighlighted,
+          onClick: () => void toggleHighlight(),
+        },
+        {
+          id: 'comment',
+          icon: CommentIcon,
+          label: 'Comment',
+          variant: 'highlight',
+          onClick: () => setCommentDraft(''),
+        },
+        {
+          id: 'add-to-document',
+          icon: DocumentIcon,
+          label: 'Add to Document',
+          onClick: () =>
+            void savedSelectionEnds().then((ends) => {
+              if (!ends) return
+              queueInsert({
+                transcriptId: transcript.id,
+                videoId,
+                startTokenId: ends.first.id,
+                endTokenId: ends.last.id,
+              })
+              clearSelection()
+            }),
+        },
+      )
+      if (speakers && speakers.length > 0) {
+        actions.push({
+          id: 'change-speaker',
+          icon: SpeakerIcon,
+          label: 'Change speaker…',
+          onClick: () => setSpeakerPick(true),
+        })
+      }
+    }
+  }
+
+  async function confirmComment() {
+    if (!commentDraft?.trim()) return
+    const ends = await savedSelectionEnds()
+    if (!ends) return
+    createComment.mutate({
+      startTokenId: ends.first.id,
+      endTokenId: ends.last.id,
+      text: commentDraft.trim(),
+    })
+    clearSelection()
+  }
+
+  function assignSpeaker(speakerId: string | null) {
+    setSpeakerPick(false)
+    void structural(async () => {
+      const editor = editorRef.current!
+      const { from, to } = editor.state.selection
+      const words = wordsIn(editor, from, to)
+      if (words.length === 0) return
+      const fresh = await callbacks.current.reloadTranscript()
+      if (!fresh) return
+      await reassignRangeSpeaker(fresh, {
+        startTokenId: words[0].id,
+        endTokenId: words[words.length - 1].id,
+        speakerId,
+      })
+      return words[0].id
+    })
+  }
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2 border-b border-glass-line px-4 py-1.5 text-small text-text-muted">
-        <span className="font-semibold">Editor (spike)</span>
-        <span data-testid="save-status" className="ml-auto">
-          {status === 'saving' ? 'Saving…' : status === 'error' ? 'Save failed' : 'Saved'}
+        {searchOpen ? (
+          <div className="flex flex-1 items-center gap-1">
+            <SearchIcon className="h-4 w-4 shrink-0" />
+            <input
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                setCurrentMatch(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') stepMatch(e.shiftKey ? -1 : 1)
+                if (e.key === 'Escape') setSearchOpen(false)
+              }}
+              placeholder="Find in transcript…"
+              className="min-w-0 flex-1 rounded-lg border border-glass-line bg-glass px-2 py-1 text-text"
+            />
+            <span className="shrink-0 font-mono">
+              {searchQuery ? `${matchCount ? currentMatch + 1 : 0}/${matchCount}` : ''}
+            </span>
+            <button
+              type="button"
+              aria-label="Previous match"
+              onClick={() => stepMatch(-1)}
+              className="rounded-lg p-1 hover:bg-glass"
+            >
+              <ChevronUpIcon className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next match"
+              onClick={() => stepMatch(1)}
+              className="rounded-lg p-1 hover:bg-glass"
+            >
+              <ChevronDownIcon className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Close search"
+              onClick={() => setSearchOpen(false)}
+              className="rounded-lg p-1 hover:bg-glass"
+            >
+              <CloseIcon className="h-4 w-4" />
+            </button>
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              aria-label="Search transcript"
+              onClick={() => setSearchOpen(true)}
+              className="rounded-lg p-1 hover:bg-glass"
+            >
+              <SearchIcon className="h-4 w-4" />
+            </button>
+            <span className="font-semibold">Editor (spike)</span>
+          </>
+        )}
+        <label className="ml-auto flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={autoFollow}
+            onChange={(e) => setAutoFollow(e.target.checked)}
+            className="accent-brand"
+          />
+          Auto-follow
+        </label>
+        <span data-testid="save-status">
+          {status === 'saving'
+            ? 'Saving…'
+            : status === 'working'
+              ? 'Updating…'
+              : status === 'error'
+                ? 'Save failed'
+                : 'Saved'}
         </span>
       </div>
-      <div className="flex-1 overflow-y-auto">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto">
         <EditorContent editor={editor} />
       </div>
+      {editor && (
+        <BubbleMenu
+          editor={editor}
+          shouldShow={({ state }) => !state.selection.empty}
+          options={{ strategy: 'fixed', shift: { padding: 8 } }}
+          appendTo={() => document.body}
+          className="overflow-hidden rounded-lg border border-border bg-surface shadow-lg"
+        >
+          {selection &&
+            (commentDraft !== null ? (
+              <SelectionToolbar
+                mode="draft"
+                draft={{
+                  label: 'Comment:',
+                  value: commentDraft,
+                  onChange: setCommentDraft,
+                  onConfirm: () => void confirmComment(),
+                  onCancel: () => setCommentDraft(null),
+                  accentClass: 'border-warning-subtle bg-warning-subtle',
+                  inputAccentClass: 'border-warning',
+                }}
+              />
+            ) : speakerPick ? (
+              <div
+                role="group"
+                aria-label="Choose speaker"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setSpeakerPick(false)
+                }}
+                className="flex flex-wrap items-center gap-2 border-b border-brand-subtle bg-brand-subtle px-4 py-2 text-small text-text-muted"
+              >
+                <span>Speaker:</span>
+                {(speakers ?? []).map((speaker) => (
+                  <button
+                    key={speaker.id}
+                    type="button"
+                    onClick={() => assignSpeaker(speaker.id)}
+                    className="rounded-lg border border-border bg-surface px-2 py-1 text-text hover:bg-surface-raised"
+                  >
+                    {speakerLabel(speaker)}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => assignSpeaker(null)}
+                  className="rounded-lg border border-border bg-surface px-2 py-1 text-text hover:bg-surface-raised"
+                >
+                  Unknown speaker
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpeakerPick(false)}
+                  className="rounded-lg px-2 py-1 hover:bg-surface-raised"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <SelectionToolbar
+                mode="actions"
+                summary={{
+                  text: selection.text,
+                  timecode: `${formatTime(selection.words[0].start)} – ${formatTime(
+                    selection.words[selection.words.length - 1].end,
+                  )}`,
+                }}
+                actions={actions}
+                onClear={clearSelection}
+              />
+            ))}
+        </BubbleMenu>
+      )}
     </div>
   )
 }

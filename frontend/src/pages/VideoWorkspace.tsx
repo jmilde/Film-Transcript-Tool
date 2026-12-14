@@ -16,7 +16,6 @@ import { VideoPlayer } from '../features/player/VideoPlayer'
 import { Waveform } from '../features/player/Waveform'
 import { TranscriptViewer } from '../features/transcript/TranscriptViewer'
 import { TranscriptEditor } from '../features/transcriptEditor/TranscriptEditor'
-import { speakerLabel } from '../features/transcript/speakerLabel'
 import { postReplaceRange } from '../api/hooks/useTokens'
 import { CommentsPanel } from '../features/comments/CommentsPanel'
 import { TranslationControl } from '../features/translation/TranslationControl'
@@ -78,7 +77,11 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     if (!transcripts || transcripts.length === 0) return null
     return (transcripts.find((t) => t.type === 'original') ?? transcripts[0]).id
   }, [transcripts])
-  const { data: transcript, isLoading: transcriptDetailLoading } = useTranscript(transcriptId)
+  const {
+    data: transcript,
+    isLoading: transcriptDetailLoading,
+    refetch: refetchTranscript,
+  } = useTranscript(transcriptId)
   // Covers both fetches: until the video's transcript list arrives there is
   // no `transcriptId` yet, and the detail query is disabled (not loading) —
   // without the list check, that window showed "No transcript available yet."
@@ -89,10 +92,6 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   const [searchParams] = useSearchParams()
   const editorSpike = import.meta.env.DEV && searchParams.get('editor') === 'spike'
   const queryClient = useQueryClient()
-  const speakerNames = useMemo(
-    () => new Map((speakers ?? []).map((s) => [s.id, speakerLabel(s)])),
-    [speakers],
-  )
 
   // Optional right pane: a translation, chosen via TranslationControl (docs
   // §11 dual transcript view). Cleared if the video changes underneath it.
@@ -260,11 +259,15 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
           ) : editorSpike && transcript ? (
             <TranscriptEditor
               transcript={transcript}
-              speakerNames={speakerNames}
+              speakers={speakers}
+              comments={comments}
               canEdit={canEdit}
               currentTime={currentTime}
+              videoId={videoId}
               onPlayFrom={playFrom}
+              onPlaySelection={playSelection}
               replaceRange={postReplaceRange}
+              reloadTranscript={async () => (await refetchTranscript()).data}
               onSaved={() =>
                 void queryClient.invalidateQueries({ queryKey: ['comments', transcriptId] })
               }

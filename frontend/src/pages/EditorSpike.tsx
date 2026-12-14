@@ -51,10 +51,6 @@ export function EditorSpike() {
   const useViewer = params.get('viewer') === '1'
   const play = params.get('play') === '1'
   const transcript = useMemo(() => makeSyntheticTranscript(tokens), [tokens])
-  const speakerNames = useMemo(
-    () => new Map(SPEAKERS.map((s, i) => [s.id, `Speaker ${i + 1}`])),
-    [],
-  )
   const currentTime = usePlaybackStore((s) => s.currentTime)
   const setCurrentTime = usePlaybackStore((s) => s.setCurrentTime)
   const [, setTick] = useState(0)
@@ -85,11 +81,14 @@ export function EditorSpike() {
         ) : (
           <TranscriptEditor
             transcript={transcript}
-            speakerNames={speakerNames}
+            speakers={SPEAKERS}
             canEdit
             currentTime={currentTime}
+            videoId="synthetic"
             onPlayFrom={setCurrentTime}
+            onPlaySelection={setCurrentTime}
             replaceRange={mockReplace}
+            reloadTranscript={async () => transcript}
           />
         )}
       </div>

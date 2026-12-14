@@ -48,18 +48,16 @@ describe('transcriptDoc', () => {
       lastTokenId: 'two',
       savedText: 'one two',
     })
+    const mark = (id: string, segmentId: string) => [
+      {
+        type: 'token',
+        attrs: { id, start: 0, end: 1, segmentId, highlighted: false },
+      },
+    ]
     expect(first.content).toEqual([
-      {
-        type: 'text',
-        text: 'one',
-        marks: [{ type: 'token', attrs: { id: 'one', start: 0, end: 1 } }],
-      },
+      { type: 'text', text: 'one', marks: mark('one', 's1') },
       { type: 'text', text: ' ' },
-      {
-        type: 'text',
-        text: 'two',
-        marks: [{ type: 'token', attrs: { id: 'two', start: 0, end: 1 } }],
-      },
+      { type: 'text', text: 'two', marks: mark('two', 's2') },
     ])
   })
 

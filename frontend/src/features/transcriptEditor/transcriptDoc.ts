@@ -47,7 +47,16 @@ export function tokensContent(tokens: Token[]): JSONContent[] {
       type: 'text',
       text: token.text,
       marks: [
-        { type: 'token', attrs: { id: token.id, start: token.start_time, end: token.end_time } },
+        {
+          type: 'token',
+          attrs: {
+            id: token.id,
+            start: token.start_time,
+            end: token.end_time,
+            segmentId: token.segment_id,
+            highlighted: token.is_highlighted,
+          },
+        },
       ],
     })
   })

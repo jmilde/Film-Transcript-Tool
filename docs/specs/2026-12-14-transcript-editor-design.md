@@ -1,6 +1,6 @@
 # Transcript Editor (free typing) — Spike Results and Design
 
-**Status:** Spike, phase 1 of 2. Not user-facing: the editor is only reachable
+**Status:** Spike, phases 1 and 2 done. Not user-facing: the editor is only reachable
 in development, via `?editor=spike` on a video page or the synthetic trial page
 `/dev/editor-spike`.
 
@@ -8,9 +8,9 @@ in development, via `?editor=spike` on a video page or the synthetic trial page
 anywhere and type — while keeping the structured model underneath (tokens with
 ids and timing, segments, comments and clips anchored by token id)?
 
-**Answer so far:** Yes. Typing performance and the save model hold up. What
-remains is paragraph structure (Enter / joining paragraphs) and porting the
-viewer's overlays (selection popup, comments, search) onto the editor.
+**Answer:** Yes. Typing performance and the save model hold up (phase 1), and
+paragraph structure plus the viewer's overlays work in the editor (phase 2).
+What's left is polish and a decision on replacing the viewer (§7).
 
 ---
 
@@ -57,6 +57,39 @@ The editor is the optimistic state. When a response arrives:
   paragraph's edges working after its first or last word was deleted (the old
   bounding token is soft-deleted, so its id would otherwise go stale).
 
+## 2a. Structure: through the server, then reload
+
+Paragraph and speaker changes are not expressed by editing the document
+directly. Each one:
+
+1. saves any pending text (and waits for it), so token ids are current;
+2. calls the segment endpoints;
+3. rebuilds the document from a fresh `GET /transcripts/{id}`, keeping the
+   scroll position and putting the cursor back by token id.
+
+| Action | Server call |
+|---|---|
+| **Enter** | The word under/after the cursor starts a new paragraph: set `starts_paragraph` on its segment if it already starts one, else split the segment there with the flag. |
+| **Backspace** at a paragraph's start / **Delete** at its end | Same speaker: clear the second paragraph's `starts_paragraph`. Different speakers: credit the second paragraph's segments to the first speaker. |
+| **Speaker picker** on a block's label | Reassign every segment in that speaker block. |
+| **Change speaker…** on a selection | Split at the selection's edges and reassign just that range. |
+
+Any other edit that would add or remove a paragraph (deleting a selection
+across paragraphs, pasting several lines) is rejected; pasted line breaks
+become spaces.
+
+## 2b. Overlays
+
+- **Selection popup** (TipTap `BubbleMenu`, same `SelectionToolbar` as the
+  viewer): play selection, copy, highlight, comment, add to document, change
+  speaker. Actions that anchor to token ids save pending text first.
+- **Comment underlines** (open/resolved colours), click-to-select a comment,
+  and the comments panel's "jump to range" selects and scrolls to it.
+- **Find in transcript** with match count and next/previous.
+- **Auto-follow** keeps the playing word in view while the editor isn't
+  focused.
+- **Speaker labels** are pickers for editors, plain text for viewers.
+
 ## 3. Measurements
 
 Chrome, development build, Apple Silicon, driven by Playwright.
@@ -69,16 +102,22 @@ paragraph break every ~80 words, a speaker change every ~300 words.
 | Word elements in the DOM | 1,000 | 10,000 | ~600 (virtualized) |
 | Worst frame, 10 s of playback at 4 Hz | 18 ms | 18 ms | 18 ms |
 | Frames over 50 ms during playback | 0 | 0 | 0 |
-| Keystroke latency, median / p95 | — | 32 / 48 ms | n/a |
-| Same, plain `<textarea>` (harness baseline) | — | 32 / 40 ms | — |
+| Keystroke latency, median / p95 (phase 1) | — | 32 / 48 ms | n/a |
+| Keystroke latency, median / p95 (phase 2) | — | 40 / 56 ms | n/a |
+| Same, during 4 Hz playback (phase 2) | — | 48 / 56 ms | n/a |
+| Plain `<textarea>` (harness baseline) | — | 32 / 40 ms | — |
 
 Keystroke latency is the browser's Event Timing duration (input to next
 paint), which is rounded to frame boundaries and includes Playwright's
-input dispatch — hence the textarea baseline. At 10,000 words the editor adds
-about one frame at p95 and nothing at the median.
+input dispatch — hence the textarea baseline. At 10,000 words the phase-2
+editor adds about one frame (8–16 ms) over a plain textarea.
 
-Playback highlighting stays cheap because the words are indexed once per
-document change and the current word is found by binary search per tick.
+What keeps it there: playback highlighting finds the current word by binary
+search per tick; typing only shifts the indexed word positions and maps the
+existing comment/search decorations (a full re-index happens only when the
+server sends new token data); and the component doesn't re-render on every
+transaction. A first phase-2 version that re-indexed on every keystroke was
+measurably slower (64 / 72 ms during playback).
 
 **Not virtualized:** the editor renders every word (ProseMirror can't
 virtualize). 10,000 words is about 90 minutes of speech and was fine; much
@@ -96,26 +135,37 @@ restored byte-identical afterwards:
 | Delete a paragraph's first word, then type at its start (stale-id case) | pass |
 | Reload shows exactly what the editor showed | pass |
 
-Two bugs surfaced and were fixed: the editor was created read-only while the
-project role was still loading, and React's development double-mount left the
-save loop pointing at a destroyed editor instance.
+Phase 2, same setup, 21 more checks, all passing: Enter splits at the cursor
+word and keeps its id; Backspace joins it back; typing then pressing Enter
+immediately saves the text before splitting; the popup's highlight, comment
+and change-speaker actions work and persist across a reload; find shows and
+steps through matches; the block speaker picker reassigns a block; and
+Backspace across a speaker change credits the joined words to the first
+speaker.
 
-## 5. Not done yet (phase 2)
+Bugs found by these runs and fixed: the editor was created read-only while the
+project role was still loading; React's development double-mount left the
+save loop pointing at a destroyed editor instance (saves silently never
+happened while showing "Saved"); and after a structural change the editor
+lost focus, so the next keystroke went nowhere.
 
-- **Paragraph structure.** Enter, and joining paragraphs (Backspace at a
-  paragraph's start, Delete at its end, or a selection spanning paragraphs),
-  are blocked. Plan: Enter → split the segment at the cursor's token with
-  `starts_paragraph`; joining two paragraphs of the same speaker → clear the
-  flag; joining across speakers → ask, or credit the second paragraph's words
-  to the first speaker.
-- **Overlays.** Selection popup (play, comment, copy, highlight, add to
-  document, change speaker), comment underlines, search matches, auto-follow
-  scrolling, and the speaker picker per paragraph.
-- **Undo.** Local undo works within the editor, but undoing after a save
-  sends the restored text as another replace, which works only as long as
-  the words still diff back cleanly.
-- **Translations side by side.** The second pane would stay on the viewer
-  until the editor has feature parity.
+## 5. Known gaps
+
+- **Reload cost on structure changes.** Enter, joins and speaker changes
+  rebuild the whole document from the server: instant at 565 words, about
+  0.3–0.7 s at 10,000 (plus the ~2.5 MB fetch, §6). A local transform for
+  the common cases (Enter, same-speaker join) would remove that.
+- **Undo across a structural change.** Undo history isn't cleared when the
+  document is rebuilt, so undoing past an Enter/join can apply stale steps.
+  Clear history on rebuild, or make Enter/join undoable server-side.
+- **No automatic chunking.** Paragraphs are only real breaks (speaker change
+  or user break), so long monologues read as long paragraphs. The viewer's
+  ~30 s chunking could come back as visual-only spacing.
+- **Hover preview** of a comment from the transcript (the viewer's
+  `hoveredId`) isn't wired; click-to-select is.
+- **Translations side by side** stay on the read-only viewer.
+- **Unsaved text on leave.** Navigating away within the ~1 s debounce drops
+  the last keystrokes; flush on unmount/`beforeunload`.
 
 ## 6. Open questions
 
@@ -131,3 +181,10 @@ save loop pointing at a destroyed editor instance.
 3. **Swap or keep both.** Keep the read-only viewer for viewers (role
    `viewer`) and translations, and use the editor only for editors? Or one
    component for everything once the overlays are ported?
+
+## 7. Recommendation
+
+Replace the read-only viewer with the editor for the original transcript,
+after closing the first three gaps in §5 (local Enter/join, clearing undo on
+rebuild, flushing on leave) and enabling gzip on the API. Keep the viewer
+for translations until the editor is used for those too.
