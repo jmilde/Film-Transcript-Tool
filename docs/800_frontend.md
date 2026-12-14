@@ -417,6 +417,26 @@ Space
 Play/Pause
 
 
+J / K / L
+
+Skip back 5s / Pause / Play (L again while playing speeds up)
+
+
+Left / Right (Shift: 1s steps)
+
+Skip back / forward 5s
+
+
+F
+
+Fullscreen
+
+
+?
+
+Show the keyboard shortcuts list
+
+
 Ctrl/Cmd + F
 
 Search
@@ -431,6 +451,16 @@ Backspace / Delete
 
 Delete the current transcript selection (§10)
 ```
+
+Playback shortcuts are ignored while typing in a text field and when
+Ctrl/Cmd/Alt is held. Space also yields to a focused button, and Space and
+the arrow keys to a focused select or menu, which use those keys themselves.
+
+Shortcuts are discoverable in two ways:
+
+- hovering a player control shows a tooltip with its key
+- a keyboard button in the player controls (or `?`) opens a dialog listing
+  every shortcut
 
 Additional shortcuts may be added later.
 

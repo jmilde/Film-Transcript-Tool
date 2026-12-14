@@ -88,26 +88,6 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     useTranscript(secondTranscriptId)
   const { data: secondComments } = useComments(secondTranscriptId)
 
-  // Space toggles play/pause (docs §16), unless the user is typing or
-  // interacting with a control that already uses Space itself (buttons,
-  // checkboxes, text inputs).
-  useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.code !== 'Space') return
-      const target = e.target as HTMLElement | null
-      const tag = target?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return
-      if (target?.isContentEditable) return
-      e.preventDefault()
-      const el = videoRef.current
-      if (!el) return
-      if (el.paused) void el.play()
-      else el.pause()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [])
-
   function seek(seconds: number) {
     if (videoRef.current) videoRef.current.currentTime = seconds
   }

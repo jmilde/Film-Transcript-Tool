@@ -1,8 +1,12 @@
-import type { RefObject } from 'react'
+import { useState, type RefObject } from 'react'
 import { usePlaybackStore } from '../../store/playback'
 import { PlayerControls } from './PlayerControls'
 import { usePlaybackSpeed } from './usePlaybackSpeed'
 import { useFullscreen } from './useFullscreen'
+import { usePlayerShortcuts } from './usePlayerShortcuts'
+import { ShortcutsDialog } from './ShortcutsDialog'
+import { Tooltip } from '../../components/ui/Tooltip'
+import { Kbd } from '../../components/ui/Kbd'
 import { Maximize as MaximizeIcon, Minimize as MinimizeIcon } from 'lucide-react'
 
 interface PlayerProps {
@@ -26,6 +30,12 @@ export function VideoPlayer({ src, videoRef }: PlayerProps) {
   const setPlaying = usePlaybackStore((s) => s.setPlaying)
   const { speed, changeSpeed } = usePlaybackSpeed(videoRef)
   const { isFullscreen, toggleFullscreen } = useFullscreen(videoRef)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  usePlayerShortcuts(videoRef, {
+    speed,
+    changeSpeed,
+    onShowShortcuts: () => setShortcutsOpen(true),
+  })
 
   function togglePlay() {
     const el = videoRef.current
@@ -58,19 +68,29 @@ export function VideoPlayer({ src, videoRef }: PlayerProps) {
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
         />
-        <button
-          type="button"
-          aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-          title={isFullscreen ? 'Exit fullscreen (f)' : 'Fullscreen (f)'}
-          onClick={toggleFullscreen}
-          className="absolute top-2 right-2 rounded-md bg-black/60 p-1.5 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/80"
+        <Tooltip
+          side="left"
+          content={
+            <span className="flex items-center gap-2">
+              {isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              <Kbd>F</Kbd>
+            </span>
+          }
         >
-          {isFullscreen ? (
-            <MinimizeIcon className="h-4 w-4" />
-          ) : (
-            <MaximizeIcon className="h-4 w-4" />
-          )}
-        </button>
+          <button
+            type="button"
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            aria-keyshortcuts="F"
+            onClick={toggleFullscreen}
+            className="absolute top-2 right-2 rounded-md bg-black/60 p-1.5 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/80"
+          >
+            {isFullscreen ? (
+              <MinimizeIcon className="h-4 w-4" />
+            ) : (
+              <MaximizeIcon className="h-4 w-4" />
+            )}
+          </button>
+        </Tooltip>
       </div>
       <div className="p-3">
         <PlayerControls
@@ -81,8 +101,10 @@ export function VideoPlayer({ src, videoRef }: PlayerProps) {
           onTogglePlay={togglePlay}
           onSkip={skip}
           onSpeedChange={changeSpeed}
+          onShowShortcuts={() => setShortcutsOpen(true)}
         />
       </div>
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
   )
 }
