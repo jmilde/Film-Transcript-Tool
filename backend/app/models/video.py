@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import ForeignKey
+from sqlalchemy import BigInteger, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, OwnedMixin, TimestampMixin, UUIDPrimaryKeyMixin
@@ -20,6 +20,9 @@ class Video(Base, UUIDPrimaryKeyMixin, TimestampMixin, OwnedMixin):
     )
     name: Mapped[str]
     original_filename: Mapped[str]
+    # Upload size in bytes, kept on the video because the original asset row is
+    # deleted after processing; the upload duplicate check matches on it.
+    original_size: Mapped[int | None] = mapped_column(BigInteger)
     duration: Mapped[float | None]
     frame_rate: Mapped[float | None]
     width: Mapped[int | None]

@@ -48,7 +48,7 @@ Imported data should not be destroyed.
 
 Examples:
 
-- Original video files remain unchanged.
+- Original video files are never modified. They are deleted (not altered) once processing completes; the proxy is the retained media.
 - Original transcript information is preserved.
 - User edits are stored separately.
 
@@ -190,6 +190,8 @@ name
 
 original_filename
 
+original_size
+
 duration
 
 frame_rate
@@ -251,6 +253,8 @@ waveform
 
 thumbnail
 ```
+
+The `original` asset exists only while the video is processing. The final pipeline stage deletes it (row and file) once the proxy exists, which is why the upload size is also kept on the video as `original_size` (used for duplicate-upload detection).
 
 ---
 

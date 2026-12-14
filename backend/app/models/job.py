@@ -17,6 +17,7 @@ class JobType(enum.StrEnum):
     GENERATE_WAVEFORM = "generate_waveform"
     EXTRACT_AUDIO = "extract_audio"
     TRANSCRIBE = "transcribe"
+    CLEANUP_SOURCES = "cleanup_sources"
     TRANSLATE = "translate"
     GENERATE_EMBEDDINGS = "generate_embeddings"
     EXPORT = "export"

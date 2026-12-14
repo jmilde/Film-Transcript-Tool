@@ -45,6 +45,21 @@ def require_asset(session: Session, video_id: uuid.UUID, asset_type: AssetType) 
     return asset
 
 
+def require_source_asset(session: Session, video_id: uuid.UUID) -> VideoAsset:
+    """The best available input media: the original, else the playback proxy.
+
+    The original is deleted once the upload pipeline finishes (see
+    ``handlers/cleanup.py``), so a later re-run of a media stage reads the
+    proxy instead.
+    """
+    asset = find_asset(session, video_id, AssetType.ORIGINAL) or find_asset(
+        session, video_id, AssetType.PROXY
+    )
+    if asset is None:
+        raise HandlerInputError(f"Video {video_id} has no original or proxy asset")
+    return asset
+
+
 def proxy_key(video_id: uuid.UUID) -> str:
     return f"videos/{video_id}/proxy.mp4"
 

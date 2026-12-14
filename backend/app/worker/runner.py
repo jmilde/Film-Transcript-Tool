@@ -12,6 +12,7 @@ from app.models.job import JobStatus, JobType, ProcessingJob
 from app.services.pipeline import next_stage
 from app.worker.claim import claim_next_job
 from app.worker.handlers.audio_extract import handle_extract_audio
+from app.worker.handlers.cleanup import handle_cleanup_sources
 from app.worker.handlers.embed import handle_generate_embeddings
 from app.worker.handlers.export import handle_export
 from app.worker.handlers.metadata import handle_extract_metadata
@@ -34,6 +35,7 @@ HANDLERS: dict[JobType, JobHandler] = {
     JobType.GENERATE_WAVEFORM: handle_generate_waveform,
     JobType.EXTRACT_AUDIO: handle_extract_audio,
     JobType.TRANSCRIBE: handle_transcribe,
+    JobType.CLEANUP_SOURCES: handle_cleanup_sources,
     JobType.TRANSLATE: handle_translate,
     JobType.GENERATE_EMBEDDINGS: handle_generate_embeddings,
     JobType.EXPORT: handle_export,

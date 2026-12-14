@@ -78,6 +78,6 @@ Key rules that constrain future implementation:
 
 ## Conventions to preserve when implementing
 
-- Non-destructive editing throughout: never hard-delete tokens, always preserve original transcription text/original video files alongside edits.
+- Non-destructive editing throughout: never hard-delete tokens, always preserve original transcription text alongside edits. Uploaded original video files are the exception: the final `cleanup_sources` pipeline stage deletes them (and the extracted audio) once the proxy exists.
 - Every editable/user-owned row records `created_by`/`created_at`/`updated_by`/`updated_at`.
 - REST resources are nested/flat per `docs/700_backend_api.md` (e.g. `/folders/{folder_id}/videos`, `/tokens/{token_id}`, `/tokens/merge`) — follow existing route shapes there rather than inventing new ones when extending the API.

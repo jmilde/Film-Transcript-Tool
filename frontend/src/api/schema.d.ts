@@ -1318,7 +1318,7 @@ export interface components {
          * JobType
          * @enum {string}
          */
-        JobType: "extract_metadata" | "generate_proxy" | "generate_thumbnail" | "generate_waveform" | "extract_audio" | "transcribe" | "translate" | "generate_embeddings" | "export" | "noop";
+        JobType: "extract_metadata" | "generate_proxy" | "generate_thumbnail" | "generate_waveform" | "extract_audio" | "transcribe" | "cleanup_sources" | "translate" | "generate_embeddings" | "export" | "noop";
         /** MediaTokenResponse */
         MediaTokenResponse: {
             /** Token */

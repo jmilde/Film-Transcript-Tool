@@ -6,7 +6,7 @@ from app.media.ffmpeg import generate_waveform
 from app.models.asset import AssetType, VideoAsset
 from app.models.job import ProcessingJob
 from app.storage import factory
-from app.worker.media import find_asset, require_asset, require_video, waveform_key
+from app.worker.media import find_asset, require_source_asset, require_video, waveform_key
 
 
 def handle_generate_waveform(session: Session, job: ProcessingJob) -> dict[str, Any] | None:
@@ -18,11 +18,11 @@ def handle_generate_waveform(session: Session, job: ProcessingJob) -> dict[str, 
     if find_asset(session, video.id, AssetType.WAVEFORM) is not None:
         return {"skipped": True, "reason": "waveform already generated"}
 
-    original = require_asset(session, video.id, AssetType.ORIGINAL)
+    source = require_source_asset(session, video.id)
     storage = factory.get_local_storage()
     key = waveform_key(video.id)
     output = storage.path_for(key)
-    data = generate_waveform(storage.path_for(original.storage_path), output)
+    data = generate_waveform(storage.path_for(source.storage_path), output)
 
     size = output.stat().st_size
     session.add(
