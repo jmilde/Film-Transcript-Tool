@@ -3,7 +3,8 @@ import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
 import { Node as PMNode } from '@tiptap/pm/model'
-import { TextSelection } from '@tiptap/pm/state'
+import { EditorState, TextSelection } from '@tiptap/pm/state'
+import type { Transaction } from '@tiptap/pm/state'
 import {
   ChevronDown as ChevronDownIcon,
   ChevronUp as ChevronUpIcon,
@@ -36,9 +37,9 @@ import type { ToolbarAction } from '../toolbar/SelectionToolbar'
 import { formatTime } from '../player/format'
 import { speakerLabel } from '../transcript/speakerLabel'
 import { normalizeText, transcriptToDoc } from './transcriptDoc'
+import { joinParagraphs, splitParagraphAt } from './structureEdits'
 import {
   REINDEX_META,
-  STRUCTURE_META,
   nowPlayingKey,
   overlaysKey,
   speakerLabelsKey,
@@ -49,6 +50,29 @@ import type { StructureHandlers, WordRange } from './transcriptExtensions'
 
 const SAVE_DEBOUNCE_MS = 1000
 const FROM_SERVER = 'transcriptEditorFromServer'
+
+/** The segment endpoints the editor's structural edits use; injectable so the
+ * dev spike page can run them without a backend. */
+export interface SegmentApi {
+  split: typeof splitSegment
+  setParagraphBreak: typeof setParagraphBreak
+  update: typeof updateSegment
+}
+
+const REAL_SEGMENT_API: SegmentApi = {
+  split: splitSegment,
+  setParagraphBreak,
+  update: updateSegment,
+}
+
+/** A structural change's local follow-up: transform the doc in place, or
+ * rebuild it from the server (focusing a token). */
+type StructuralResult =
+  | { kind: 'local'; apply: (state: EditorState) => Transaction | null }
+  | { kind: 'reload'; focusTokenId?: string }
+  | undefined
+
+let localKey = 0
 
 export interface ReplaceRangeInput {
   startTokenId: string
@@ -73,6 +97,7 @@ interface TranscriptEditorProps {
    * (paragraphs, speakers), which rebuild the document from the server. */
   reloadTranscript: () => Promise<Transcript | undefined>
   onSaved?: () => void
+  segmentApi?: SegmentApi
 }
 
 type Status = 'saved' | 'saving' | 'working' | 'error'
@@ -122,14 +147,35 @@ export function TranscriptEditor({
   replaceRange,
   reloadTranscript,
   onSaved,
+  segmentApi = REAL_SEGMENT_API,
 }: TranscriptEditorProps) {
   const [status, setStatus] = useState<Status>('saved')
   const pending = useRef(new Map<string, Promise<void>>())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorRef = useRef<Editor | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const callbacks = useRef({ replaceRange, onSaved, onPlayFrom, reloadTranscript })
-  callbacks.current = { replaceRange, onSaved, onPlayFrom, reloadTranscript }
+  const callbacks = useRef({ replaceRange, onSaved, onPlayFrom, reloadTranscript, segmentApi })
+  callbacks.current = { replaceRange, onSaved, onPlayFrom, reloadTranscript, segmentApi }
+  // The last known document, so pending text can still be saved after the
+  // editor is destroyed (navigating away within the debounce).
+  const lastDoc = useRef<PMNode | null>(null)
+  // The latest data pushed into the plugins, re-sent after a rebuild creates
+  // a fresh editor state (whose plugins start out empty).
+  const pluginMetas = useRef<{ time: number; speakers: unknown; overlays: unknown }>({
+    time: -1,
+    speakers: undefined,
+    overlays: undefined,
+  })
+
+  function pushPluginMetas() {
+    const editor = editorRef.current
+    if (!editor) return
+    const { time, speakers: speakerMeta, overlays } = pluginMetas.current
+    const tr = editor.state.tr.setMeta(nowPlayingKey, time)
+    if (speakerMeta) tr.setMeta(speakerLabelsKey, speakerMeta)
+    if (overlays) tr.setMeta(overlaysKey, overlays)
+    editor.view.dispatch(tr)
+  }
   const handlers = useRef<StructureHandlers>({ onEnter: () => {}, onJoin: () => {} })
 
   // ----- text save loop ------------------------------------------------------
@@ -139,10 +185,9 @@ export function TranscriptEditor({
     timer.current = setTimeout(flush, SAVE_DEBOUNCE_MS)
   }
 
-  function flush() {
-    const editor = editorRef.current
-    if (!editor) return
-    editor.state.doc.forEach((node) => {
+  function flush(doc: PMNode | null = editorRef.current?.state.doc ?? null) {
+    if (!doc) return
+    doc.forEach((node) => {
       const { key, firstTokenId, lastTokenId, savedText } = node.attrs as Record<string, string>
       const text = normalizeText(node.textContent)
       if (text === savedText || pending.current.has(key) || !firstTokenId || !lastTokenId) return
@@ -183,7 +228,7 @@ export function TranscriptEditor({
   /** Folds a save response back in without touching text or selection. */
   function reconcile(key: string, sent: string, tokens: Token[]) {
     const editor = editorRef.current
-    if (!editor) return
+    if (!editor || editor.isDestroyed) return
     const { state } = editor
     let pos = -1
     state.doc.forEach((node, offset) => {
@@ -230,35 +275,44 @@ export function TranscriptEditor({
 
   // ----- structural changes ------------------------------------------------
 
-  /** Rebuilds the doc from the server, keeping scroll, and puts the cursor at
-   * the start of `focusTokenId` (if given). */
+  /** Rebuilds the doc from the server as a fresh editor state — which also
+   * clears undo history, since steps recorded against the old document can't
+   * be replayed safely — keeping scroll and putting the cursor at the start
+   * of `focusTokenId` (if given). */
   async function reloadDoc(focusTokenId?: string) {
     const editor = editorRef.current
     const fresh = await callbacks.current.reloadTranscript()
     if (!editor || !fresh) return
     const top = scrollRef.current?.scrollTop ?? 0
     const doc = PMNode.fromJSON(editor.schema, transcriptToDoc(fresh))
-    const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content)
-    const focus = focusTokenId ? wordRanges(tr.doc).find((w) => w.id === focusTokenId) : null
-    if (focus) tr.setSelection(TextSelection.create(tr.doc, focus.from))
-    tr.setMeta(STRUCTURE_META, true)
-      .setMeta(FROM_SERVER, true)
-      .setMeta(REINDEX_META, true)
-      .setMeta('addToHistory', false)
-    editor.view.dispatch(tr)
+    const focus = focusTokenId ? wordRanges(doc).find((w) => w.id === focusTokenId) : null
+    editor.view.updateState(
+      EditorState.create({
+        doc,
+        plugins: editor.state.plugins,
+        selection: focus ? TextSelection.create(doc, focus.from) : undefined,
+      }),
+    )
+    pushPluginMetas()
     if (scrollRef.current) scrollRef.current.scrollTop = top
   }
 
-  /** Runs a structural change: save text first, lock editing, then reload. */
-  async function structural(run: () => Promise<string | undefined | void>) {
+  /** Runs a structural change: save text first, lock editing, call the
+   * server, then apply the change locally or rebuild from the server. */
+  async function structural(run: () => Promise<StructuralResult>) {
     const editor = editorRef.current
     if (!editor) return
     setStatus('working')
     editor.setEditable(false)
     try {
       await saveAll()
-      const focus = await run()
-      await reloadDoc(typeof focus === 'string' ? focus : undefined)
+      const result = await run()
+      if (result?.kind === 'local') {
+        const tr = result.apply(editor.state)
+        if (tr) editor.view.dispatch(tr.setMeta(FROM_SERVER, true))
+      } else if (result?.kind === 'reload') {
+        await reloadDoc(result.focusTokenId)
+      }
       setStatus('saved')
     } catch {
       setStatus('error')
@@ -279,6 +333,12 @@ export function TranscriptEditor({
     return { index, node: editor.state.doc.child(index), start: $pos.start(1), end: $pos.end(1) }
   }
 
+  /** The word id at `tokenId`'s current position (positions can shift while
+   * the server call is in flight). */
+  function wordFromOf(state: EditorState, tokenId: string) {
+    return wordRanges(state.doc).find((w) => w.id === tokenId)?.from ?? null
+  }
+
   handlers.current = {
     onEnter: () =>
       void structural(async () => {
@@ -291,12 +351,23 @@ export function TranscriptEditor({
         if (index <= 0) return
         const word = words[index]
         if (!word.segmentId) return
+        const api = callbacks.current.segmentApi
+        let segment: { from: string; to: string } | undefined
         if (words[index - 1].segmentId !== word.segmentId) {
-          await setParagraphBreak(word.segmentId, true)
+          await api.setParagraphBreak(word.segmentId, true)
         } else {
-          await splitSegment(word.segmentId, word.id, true)
+          const [, tail] = await api.split(word.segmentId, word.id, true)
+          segment = { from: word.segmentId, to: tail.id }
         }
-        return word.id
+        localKey += 1
+        const key = `local-${localKey}`
+        return {
+          kind: 'local',
+          apply: (state) => {
+            const from = wordFromOf(state, word.id)
+            return from === null ? null : splitParagraphAt(state, from, key, segment)
+          },
+        }
       }),
     onJoin: (direction) =>
       void structural(async () => {
@@ -313,18 +384,20 @@ export function TranscriptEditor({
         )
         const segmentIds = [...new Set(words.map((w) => w.segmentId).filter(Boolean))] as string[]
         if (segmentIds.length === 0) return
+        const api = callbacks.current.segmentApi
         if (firstNode.attrs.speakerId === secondNode.attrs.speakerId) {
-          await setParagraphBreak(segmentIds[0], false)
-        } else {
-          // Joining across speakers credits the second paragraph to the first's speaker.
-          for (const segmentId of segmentIds) {
-            await updateSegment(segmentId, {
-              speaker_id: firstNode.attrs.speakerId as string | null,
-              starts_paragraph: false,
-            })
-          }
+          await api.setParagraphBreak(segmentIds[0], false)
+          return { kind: 'local', apply: (state) => joinParagraphs(state, second) }
         }
-        return words[0]?.id
+        // Across speakers the joined words take the first speaker; that can
+        // also merge with what follows, so rebuild from the server.
+        for (const segmentId of segmentIds) {
+          await api.update(segmentId, {
+            speaker_id: firstNode.attrs.speakerId as string | null,
+            starts_paragraph: false,
+          })
+        }
+        return { kind: 'reload', focusTokenId: words[0]?.id }
       }),
   }
 
@@ -343,7 +416,10 @@ export function TranscriptEditor({
       for (let i = first; i <= end; i++) to += doc.child(i).nodeSize
       const words = wordRanges(doc).filter((w) => w.from >= from && w.to <= to)
       const segmentIds = [...new Set(words.map((w) => w.segmentId).filter(Boolean))] as string[]
-      for (const segmentId of segmentIds) await updateSegment(segmentId, { speaker_id: speakerId })
+      for (const segmentId of segmentIds) {
+        await callbacks.current.segmentApi.update(segmentId, { speaker_id: speakerId })
+      }
+      return { kind: 'reload' }
     })
   }
 
@@ -383,7 +459,8 @@ export function TranscriptEditor({
         },
       },
       onCreate: () => performance.mark('transcript-editor:ready'),
-      onUpdate: ({ transaction }) => {
+      onUpdate: ({ editor, transaction }) => {
+        lastDoc.current = editor.state.doc
         if (transaction.getMeta(FROM_SERVER)) return
         schedule()
       },
@@ -400,6 +477,23 @@ export function TranscriptEditor({
     editorRef.current = editor
   }, [editor])
 
+  // Save what's pending when leaving: unmounting (in-app navigation) sends it
+  // from the last known document; closing or reloading the tab asks first.
+  useEffect(() => {
+    function beforeUnload(e: BeforeUnloadEvent) {
+      if (pending.current.size === 0 && !isDirty()) return
+      flush()
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', beforeUnload)
+      if (timer.current) clearTimeout(timer.current)
+      flush(lastDoc.current)
+    }
+    // Mount/unmount only: the handlers read refs.
+  }, [])
+
   // The project role (and so `canEdit`) loads after the editor is created.
   useEffect(() => {
     if (editor && editor.isEditable !== canEdit) editor.setEditable(canEdit)
@@ -411,6 +505,7 @@ export function TranscriptEditor({
   const setAutoFollow = usePlaybackStore((s) => s.setAutoFollow)
   useEffect(() => {
     if (!editor) return
+    pluginMetas.current.time = currentTime
     editor.view.dispatch(editor.state.tr.setMeta(nowPlayingKey, currentTime))
     if (!autoFollow || editor.isFocused) return
     const el = scrollRef.current?.querySelector('[data-now-playing]')
@@ -428,14 +523,14 @@ export function TranscriptEditor({
   changeBlockSpeakerRef.current = changeBlockSpeaker
   useEffect(() => {
     if (!editor) return
-    editor.view.dispatch(
-      editor.state.tr.setMeta(speakerLabelsKey, {
-        names: speakerNames,
-        options: (speakers ?? []).map((s) => ({ id: s.id, label: speakerLabel(s) })),
-        editable: canEdit,
-        onChange: (offset: number, id: string | null) => changeBlockSpeakerRef.current(offset, id),
-      }),
-    )
+    const meta = {
+      names: speakerNames,
+      options: (speakers ?? []).map((s) => ({ id: s.id, label: speakerLabel(s) })),
+      editable: canEdit,
+      onChange: (offset: number, id: string | null) => changeBlockSpeakerRef.current(offset, id),
+    }
+    pluginMetas.current.speakers = meta
+    editor.view.dispatch(editor.state.tr.setMeta(speakerLabelsKey, meta))
   }, [editor, speakerNames, speakers, canEdit])
 
   const [searchOpen, setSearchOpen] = useState(false)
@@ -461,14 +556,14 @@ export function TranscriptEditor({
   )
   useEffect(() => {
     if (!editor) return
-    editor.view.dispatch(
-      editor.state.tr.setMeta(overlaysKey, {
-        comments: commentRanges,
-        activeCommentId: selectedCommentId,
-        searchQuery: searchOpen ? searchQuery : '',
-        currentMatch,
-      }),
-    )
+    const meta = {
+      comments: commentRanges,
+      activeCommentId: selectedCommentId,
+      searchQuery: searchOpen ? searchQuery : '',
+      currentMatch,
+    }
+    pluginMetas.current.overlays = meta
+    editor.view.dispatch(editor.state.tr.setMeta(overlaysKey, meta))
     if (searchOpen && searchQuery) {
       scrollRef.current?.querySelector('[data-current-match]')?.scrollIntoView({ block: 'center' })
     }
@@ -676,7 +771,7 @@ export function TranscriptEditor({
         endTokenId: words[words.length - 1].id,
         speakerId,
       })
-      return words[0].id
+      return { kind: 'reload', focusTokenId: words[0].id }
     })
   }
 

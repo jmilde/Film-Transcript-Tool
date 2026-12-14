@@ -64,8 +64,15 @@ directly. Each one:
 
 1. saves any pending text (and waits for it), so token ids are current;
 2. calls the segment endpoints;
-3. rebuilds the document from a fresh `GET /transcripts/{id}`, keeping the
-   scroll position and putting the cursor back by token id.
+3. applies the change to the document: **Enter** and **same-speaker joins**
+   are mirrored locally (split/join the paragraph, fix its bounding ids, and
+   re-tag the moved words' segment); everything else rebuilds the document
+   from a fresh `GET /transcripts/{id}`, keeping the scroll position and
+   putting the cursor back by token id.
+
+Local structural edits stay out of undo history (undoing one locally would
+diverge from the server), but typing before them remains undoable. A full
+rebuild starts a fresh editor state, which clears undo history.
 
 | Action | Server call |
 |---|---|
@@ -151,29 +158,33 @@ lost focus, so the next keystroke went nowhere.
 
 ## 5. Known gaps
 
-- **Reload cost on structure changes.** Enter, joins and speaker changes
-  rebuild the whole document from the server: instant at 565 words, about
-  0.3–0.7 s at 10,000 (plus the ~2.5 MB fetch, §6). A local transform for
-  the common cases (Enter, same-speaker join) would remove that.
-- **Undo across a structural change.** Undo history isn't cleared when the
-  document is rebuilt, so undoing past an Enter/join can apply stale steps.
-  Clear history on rebuild, or make Enter/join undoable server-side.
+Fixed since phase 2:
+
+- **Enter and same-speaker joins no longer reload.** At 10,000 words, Enter
+  takes about 250 ms end to end including a simulated 150 ms server call,
+  instead of a 0.3–0.7 s rebuild plus a 2.5 MB fetch.
+- **Undo is safe across structural changes** (see §2a).
+- **Pending text is saved when leaving**: navigating away within the
+  debounce saves from the last known document, and closing or reloading the
+  tab with unsaved text asks first.
+- **The API now gzips JSON** (`docs/700_backend_api.md` §2), so the
+  remaining full rebuilds and the viewer's refetches download ~0.34 MB
+  instead of ~2.5 MB at 10,000 words.
+
+Still open:
+
+- **Rebuilds** remain for cross-speaker joins and speaker changes (rare).
 - **No automatic chunking.** Paragraphs are only real breaks (speaker change
   or user break), so long monologues read as long paragraphs. The viewer's
   ~30 s chunking could come back as visual-only spacing.
 - **Hover preview** of a comment from the transcript (the viewer's
   `hoveredId`) isn't wired; click-to-select is.
 - **Translations side by side** stay on the read-only viewer.
-- **Unsaved text on leave.** Navigating away within the ~1 s debounce drops
-  the last keystrokes; flush on unmount/`beforeunload`.
 
 ## 6. Open questions
 
-1. **Refetch size.** A full transcript response is about 2.5 MB at 10,000
-   words (0.34 MB if gzipped), and the API doesn't compress. The editor no
-   longer needs to refetch after its own saves, but the current viewer does
-   after every edit. Adding gzip compression to the API is a cheap win
-   either way.
+1. **Refetch size** — resolved: the API gzips JSON (about 0.34 MB for a
+   10,000-word transcript).
 2. **Concurrent editors.** Saving is last-write-wins per paragraph (see
    `docs/500` §8.5). Two people editing the same paragraph would overwrite
    each other's text. A version check on range-replace would turn that into
@@ -184,7 +195,7 @@ lost focus, so the next keystroke went nowhere.
 
 ## 7. Recommendation
 
-Replace the read-only viewer with the editor for the original transcript,
-after closing the first three gaps in §5 (local Enter/join, clearing undo on
-rebuild, flushing on leave) and enabling gzip on the API. Keep the viewer
-for translations until the editor is used for those too.
+The blockers from phase 2 are fixed (§5). Replace the read-only viewer with
+the editor for the original transcript; keep the viewer for translations
+until the editor is used for those too. Worth doing alongside: automatic
+visual chunking of long paragraphs, and comment hover preview.

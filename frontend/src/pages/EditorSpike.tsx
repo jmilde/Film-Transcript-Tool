@@ -5,7 +5,7 @@ import type { Token } from '../api/hooks/useTranscripts'
 import { usePlaybackStore } from '../store/playback'
 import { TranscriptViewer } from '../features/transcript/TranscriptViewer'
 import { TranscriptEditor } from '../features/transcriptEditor/TranscriptEditor'
-import type { ReplaceRangeInput } from '../features/transcriptEditor/TranscriptEditor'
+import type { ReplaceRangeInput, SegmentApi } from '../features/transcriptEditor/TranscriptEditor'
 import { makeSyntheticTranscript } from '../features/transcriptEditor/syntheticTranscript'
 
 const SPEAKERS: Speaker[] = [0, 1, 2].map((i) => ({
@@ -37,6 +37,26 @@ async function mockReplace(input: ReplaceRangeInput): Promise<Token[]> {
         is_highlighted: false,
       }
     })
+}
+
+/** Stand-ins for the segment endpoints, same delay as `mockReplace`. */
+const MOCK_SEGMENT_API: SegmentApi = {
+  split: async (segmentId) => {
+    await new Promise((r) => setTimeout(r, 150))
+    mockId += 1
+    return [
+      { id: segmentId, speaker_id: null, starts_paragraph: false },
+      { id: `mock-seg-${mockId}`, speaker_id: null, starts_paragraph: true },
+    ]
+  },
+  setParagraphBreak: async (segmentId, startsParagraph) => {
+    await new Promise((r) => setTimeout(r, 150))
+    return { id: segmentId, speaker_id: null, starts_paragraph: startsParagraph }
+  },
+  update: async (segmentId) => {
+    await new Promise((r) => setTimeout(r, 150))
+    return { id: segmentId, speaker_id: null, starts_paragraph: false }
+  },
 }
 
 /**
@@ -88,6 +108,7 @@ export function EditorSpike() {
             onPlayFrom={setCurrentTime}
             onPlaySelection={setCurrentTime}
             replaceRange={mockReplace}
+            segmentApi={MOCK_SEGMENT_API}
             reloadTranscript={async () => transcript}
           />
         )}
