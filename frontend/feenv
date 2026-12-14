@@ -1,0 +1,8 @@
+# Base URL of the backend API (FastAPI).
+VITE_API_URL=http://localhost:8000
+
+# Supabase project settings (mirrors backend/.env). The publishable key is safe
+# to ship to the browser; the browser signs in against Supabase and sends the
+# resulting access token to the backend as a Bearer token.
+VITE_SUPABASE_URL=https://vjhsumzhnzxczsqpmckl.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_S1SVwHWoRFE4Dp1vd3Y5Hg_V2WD_W_1

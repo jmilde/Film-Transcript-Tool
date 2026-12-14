@@ -489,7 +489,8 @@ describe('VideoWorkspace', () => {
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     try {
       renderWorkspace()
-      await screen.findByRole('heading', { name: 'Interview A' })
+      // The shortcut lives in VideoPlayer, mounted once the media token loads.
+      await screen.findByRole('button', { name: 'Play' })
 
       fireEvent.keyDown(document, { code: 'Space' })
       expect(play).toHaveBeenCalledTimes(1)
