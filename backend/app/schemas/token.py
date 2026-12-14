@@ -21,6 +21,14 @@ class TokenMergeRequest(BaseModel):
     text: str
 
 
+class TokenRangeReplaceRequest(BaseModel):
+    # Inclusive range in transcript order; may span segments.
+    start_token_id: uuid.UUID
+    end_token_id: uuid.UUID
+    # Whitespace-separated words; empty deletes the range.
+    text: str
+
+
 class TokenSplitPiece(BaseModel):
     text: str
 

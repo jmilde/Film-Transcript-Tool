@@ -262,3 +262,67 @@ def test_merge_tokens_non_member_forbidden(
         },
     )
     assert resp.status_code == 403
+
+
+def test_replace_range_across_segments(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+    second = _segment_tokens(db_session, transcript, 1)
+
+    resp = auth_client.post(
+        "/tokens/replace",
+        json={
+            "start_token_id": str(first[1].id),
+            "end_token_id": str(second[0].id),
+            "text": "there, how",
+        },
+    )
+
+    assert resp.status_code == 200
+    assert [t["text"] for t in resp.json()] == ["there,", "how"]
+    # Same word count: both edited in place, keeping their ids.
+    assert [t["id"] for t in resp.json()] == [str(first[1].id), str(second[0].id)]
+    assert _transcript_texts(auth_client, transcript) == ["Hello", "there,", "how", "are", "you?"]
+
+
+def test_replace_range_unknown_token_404(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+
+    resp = auth_client.post(
+        "/tokens/replace",
+        json={
+            "start_token_id": str(first[0].id),
+            "end_token_id": "00000000-0000-0000-0000-000000000000",
+            "text": "x",
+        },
+    )
+
+    assert resp.status_code == 404
+
+
+def test_replace_range_viewer_forbidden(
+    app_client: Callable[[User], TestClient],
+    db_session: Session,
+    user: User,
+    other_user: User,
+) -> None:
+    transcript = _seed(db_session, user)
+    db_session.add(
+        ProjectMembership(
+            project_id=transcript.project_id, user_id=other_user.id, role=MembershipRole.VIEWER
+        )
+    )
+    db_session.flush()
+    first = _segment_tokens(db_session, transcript, 0)
+
+    resp = app_client(other_user).post(
+        "/tokens/replace",
+        json={"start_token_id": str(first[0].id), "end_token_id": str(first[1].id), "text": "x"},
+    )
+
+    assert resp.status_code == 403

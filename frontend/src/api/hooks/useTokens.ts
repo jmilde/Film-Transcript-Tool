@@ -145,40 +145,53 @@ export function useHighlightTokens(transcriptId: string) {
   )
 }
 
-/** Merge contiguous same-segment tokens into one (`POST /tokens/merge`). */
-export function useMergeTokens(transcriptId: string) {
-  return useOptimisticTranscriptMutation<{ tokenIds: string[]; text: string }, Token>(
+/**
+ * Replace a selected range's text in one go (`POST /tokens/replace`). The
+ * server diffs old vs new words so unchanged ones keep their timing; the
+ * optimistic update just shows the typed words in place of the range until the
+ * refetch brings back the real tokens. The range may span segments.
+ */
+export function useReplaceRange(transcriptId: string) {
+  return useOptimisticTranscriptMutation<
+    { startTokenId: string; endTokenId: string; tokenIds: string[]; text: string },
+    Token[]
+  >(
     transcriptId,
     async (input) =>
       unwrap(
-        await api.POST('/tokens/merge', {
+        await api.POST('/tokens/replace', {
           body: {
-            tokens: input.tokenIds.map((tokenId) => ({ token_id: tokenId })),
+            start_token_id: input.startTokenId,
+            end_token_id: input.endTokenId,
             text: input.text,
           },
         }),
       ),
     (transcript, input) => {
-      const ids = input.tokenIds
+      const ids = new Set(input.tokenIds)
+      const words = input.text.split(/\s+/).filter(Boolean)
+      let placed = false
       return {
         ...transcript,
         segments: transcript.segments.map((segment) => {
-          const index = segment.tokens.findIndex((token) => ids.includes(token.id))
+          const index = segment.tokens.findIndex((token) => ids.has(token.id))
           if (index === -1) return segment
-          const merged = segment.tokens.filter((token) => ids.includes(token.id))
-          const kept = segment.tokens.filter((token) => !ids.includes(token.id))
-          const placeholder: Token = {
-            id: `optimistic-merge-${merged[0].id}`,
-            segment_id: segment.id,
-            original_text: input.text,
-            edited_text: null,
-            text: input.text,
-            start_time: merged[0].start_time,
-            end_time: merged[merged.length - 1].end_time,
-            is_highlighted: false,
+          const tokens = segment.tokens.filter((token) => !ids.has(token.id))
+          if (!placed) {
+            placed = true
+            const first = segment.tokens[index]
+            tokens.splice(
+              index,
+              0,
+              ...words.map((word, i) => ({
+                ...first,
+                id: `optimistic-replace-${first.id}-${i}`,
+                original_text: word,
+                edited_text: null,
+                text: word,
+              })),
+            )
           }
-          const tokens = [...kept]
-          tokens.splice(index, 0, placeholder)
           return { ...segment, tokens }
         }),
       }

@@ -221,7 +221,7 @@ there
 
 # 8. Editing Rules
 
-Text editing follows four token operations (§8.1–8.4); a transcript's paragraph structure is edited by splitting and merging segments (§8.6, §8.7).
+Text editing follows four token operations (§8.1–8.4), plus replacing a whole range of words at once (§8.8), which is built from them; a transcript's paragraph structure is edited by splitting and merging segments (§8.6, §8.7).
 
 ---
 
@@ -464,6 +464,31 @@ history (unlike deleted tokens), and segment rows record only
 
 Search embeddings are stored per segment; they are rebuilt automatically
 shortly after a split or merge, like after any other edit.
+
+---
+
+# 8.8 Replace a Range
+
+Used when the user selects several words — possibly across segments — and
+types the corrected text. This is how phrases are edited in one go instead of
+word by word.
+
+The old words and the new words are compared, and only what changed is
+touched:
+
+- Unchanged words keep their token, timing, and any comments or clips
+  anchored to them.
+- A run of changed words with the same number of words is edited in place:
+  each token gets the new text as `edited_text` (§8.1), timing unchanged.
+  Typing a word back to its original text clears the edit.
+- A run with a different number of words is replaced: the old tokens are
+  soft-deleted and new tokens are created, spread evenly over the old run's
+  time span (like §8.3/§8.4).
+- Inserted words that replace nothing get the gap between their neighbours,
+  or zero length if there is none. Removed words are soft-deleted (§8.2).
+
+New tokens belong to the segment of the first word they replace (or of the
+word they follow). Replacing a range with empty text deletes it.
 
 ---
 
