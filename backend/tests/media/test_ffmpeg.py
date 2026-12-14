@@ -81,6 +81,7 @@ def test_remux_args_copy_streams_without_reencoding() -> None:
     assert args[-1] == "/out.mp4"
     assert args[args.index("-i") + 1] == "/in.mov"
     assert args[args.index("-c") + 1] == "copy"
+    assert "-dn" in args
     assert "libx264" not in args
     assert args[args.index("-movflags") + 1] == "+faststart"
 

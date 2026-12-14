@@ -2,7 +2,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.media.ffmpeg import PROXY_HEIGHT, generate_proxy, probe, remux_to_mp4
+from app.media.ffmpeg import PROXY_HEIGHT, FFmpegError, generate_proxy, probe, remux_to_mp4
 from app.models.asset import AssetType, VideoAsset
 from app.models.job import ProcessingJob
 from app.storage import factory
@@ -43,8 +43,12 @@ def handle_generate_proxy(session: Session, job: ProcessingJob) -> dict[str, Any
         and (not info.has_audio or info.audio_codec in PLAYABLE_AUDIO_CODECS)
     )
     if remux:
-        remux_to_mp4(source, output)
-    else:
+        try:
+            remux_to_mp4(source, output)
+        except FFmpegError:
+            # A stream the MP4 container rejects; re-encoding always works.
+            remux = False
+    if not remux:
         generate_proxy(source, output)
 
     size = output.stat().st_size

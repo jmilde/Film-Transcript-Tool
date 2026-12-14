@@ -189,6 +189,9 @@ def remux_args(input_path: Path, output_path: Path) -> list[str]:
         str(input_path),
         "-c",
         "copy",
+        # Drop data streams (e.g. a camera MOV's ``tmcd`` timecode track),
+        # which the MP4 muxer can't carry.
+        "-dn",
         "-movflags",
         "+faststart",
         str(output_path),

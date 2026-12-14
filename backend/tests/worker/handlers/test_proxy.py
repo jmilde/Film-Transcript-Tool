@@ -1,7 +1,8 @@
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
-from app.media.ffmpeg import probe
+from app.media.ffmpeg import FFmpegError, probe
 from app.models.asset import AssetType, VideoAsset
 from app.models.job import JobType
 from app.worker.handlers import proxy
@@ -73,3 +74,18 @@ def test_generate_proxy_transcodes_unplayable_codec(
 
     assert result is not None
     assert result["method"] == "transcode"
+
+
+def test_generate_proxy_falls_back_to_transcode_when_remux_fails(
+    media: MediaFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_input: Path, _output: Path) -> None:
+        raise FFmpegError("Could not find tag for codec tmcd")
+
+    monkeypatch.setattr(proxy, "remux_to_mp4", fail)
+
+    result = handle_generate_proxy(media.db, media.job(JobType.GENERATE_PROXY))
+
+    assert result is not None
+    assert result["method"] == "transcode"
+    assert find_asset(media.db, media.video.id, AssetType.PROXY) is not None
