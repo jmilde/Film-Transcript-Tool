@@ -22,7 +22,7 @@ TEST_DB_URL := postgresql+psycopg://postgres:postgres@localhost:5443/postgres
 .DEFAULT_GOAL := help
 .PHONY: help install db-up db-down db-wipe db-test-up db-test-down db-migrate migrate dev-down \
 	test test-all test-integration lint lint-fix format format-check typecheck check check-all \
-	run run-backend run-worker openapi fe-install run-frontend fe-build fe-lint fe-test fe-check
+	run run-backend run-worker cleanup-existing openapi fe-install run-frontend fe-build fe-lint fe-test fe-check
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -100,6 +100,9 @@ run-backend: ## Run the FastAPI dev server with autoreload (http://localhost:800
 
 run-worker: ## Run the job-queue worker (polls Postgres, runs FFmpeg/Deepgram/translation jobs)
 	$(UV) run python -m app.worker.runner
+
+cleanup-existing: ## Queue original-file cleanup for videos uploaded before it existed (dry run; APPLY=1 to enqueue). Needs `make run-worker`.
+	$(UV) run python -m app.worker.backfill $(if $(APPLY),--apply,)
 
 # --- Frontend (needs Node 20+; version pinned in frontend/.nvmrc) ---
 # `nvm use` only switches PATH when a shell explicitly calls it — sourcing
