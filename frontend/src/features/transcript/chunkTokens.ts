@@ -1,13 +1,13 @@
 import type { Token } from '../../api/hooks/useTranscripts'
 
-const TARGET_SECONDS = 30
+export const TARGET_SECONDS = 30
 // Grace window beyond the target before a chunk is forced to break even
 // without sentence-ending punctuation (unpunctuated ASR output) — long
 // enough to still prefer a sentence boundary, short enough that a wall of
 // text never grows unbounded.
-const MAX_SECONDS = 45
+export const MAX_SECONDS = 45
 
-function endsSentence(text: string): boolean {
+export function endsSentence(text: string): boolean {
   return /[.!?]$/.test(text.trim())
 }
 

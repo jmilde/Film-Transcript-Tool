@@ -237,3 +237,21 @@ export function useSplitToken(transcriptId: string) {
     }),
   )
 }
+
+/** `POST /tokens/replace` as a plain call, for callers that keep their own
+ * optimistic state (the transcript editor spike). */
+export async function postReplaceRange(input: {
+  startTokenId: string
+  endTokenId: string
+  text: string
+}): Promise<Token[]> {
+  return unwrap(
+    await api.POST('/tokens/replace', {
+      body: {
+        start_token_id: input.startTokenId,
+        end_token_id: input.endTokenId,
+        text: input.text,
+      },
+    }),
+  )
+}

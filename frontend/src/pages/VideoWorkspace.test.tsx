@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider, useLocation } from 'react-router'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../test/server'
+import type { Editor } from '@tiptap/core'
 import { AuthProvider } from '../auth/AuthProvider'
 import { useSelectionStore } from '../store/selection'
 import { useSearchOverlayStore } from '../store/searchOverlay'
@@ -173,74 +174,38 @@ describe('VideoWorkspace', () => {
     expect(await screen.findByText('Hello', { exact: false })).toBeInTheDocument()
   })
 
-  it('optimistically shows an edited token before the PATCH settles', async () => {
+  it('saves text typed into the transcript as a range replace', async () => {
     handlers()
-    const tokenId = '00000000-0000-0000-0000-0000000000k2'
-    const segmentId = '00000000-0000-0000-0000-0000000000g1'
-    // Stateful so a post-mutation refetch (triggered by invalidateQueries)
-    // reflects the edit too, instead of clobbering the optimistic update
-    // with stale data.
-    let currentText = 'world'
+    let body: unknown
     server.use(
-      http.get(`http://localhost:8000/transcripts/${TRANSCRIPT_ID}`, () =>
-        HttpResponse.json({
-          id: TRANSCRIPT_ID,
-          video_id: VIDEO_ID,
-          language: 'en',
-          type: 'original',
-          created_at: '2026-01-01T00:00:00Z',
-          segments: [
-            {
-              id: segmentId,
-              speaker_id: SPEAKER_ID,
-              tokens: [
-                {
-                  id: '00000000-0000-0000-0000-0000000000k1',
-                  segment_id: segmentId,
-                  original_text: 'Hello',
-                  edited_text: null,
-                  text: 'Hello',
-                  start_time: 0,
-                  end_time: 1,
-                },
-                {
-                  id: tokenId,
-                  segment_id: segmentId,
-                  original_text: 'world',
-                  edited_text: currentText === 'world' ? null : currentText,
-                  text: currentText,
-                  start_time: 1,
-                  end_time: 2,
-                },
-              ],
-            },
-          ],
-        }),
-      ),
-      http.patch(`http://localhost:8000/tokens/${tokenId}`, async ({ request }) => {
-        const body = (await request.json()) as { edited_text: string | null }
-        currentText = body.edited_text ?? 'world'
-        return HttpResponse.json({
-          id: tokenId,
-          segment_id: segmentId,
-          original_text: 'world',
-          edited_text: body.edited_text,
-          text: currentText,
-          start_time: 1,
-          end_time: 2,
-        })
+      http.post('http://localhost:8000/tokens/replace', async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json([])
       }),
     )
     renderWorkspace()
 
-    const worldToken = await screen.findByText('world', { exact: false })
-    fireEvent.mouseDown(worldToken)
-    fireEvent.mouseUp(document)
-    const input = await screen.findByDisplayValue('world')
-    fireEvent.change(input, { target: { value: 'earth' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
+    const editor = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[contenteditable="true"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    // jsdom has no real text input for contenteditable, so insert through the
+    // TipTap editor TipTap attaches to its root element (real typing is
+    // covered by the Playwright checks in the editor design note).
+    const tiptap = (editor as HTMLElement & { editor: Editor }).editor
+    tiptap.commands.insertContentAt(tiptap.state.doc.content.size - 1, ' again')
 
-    expect(await screen.findByText('earth', { exact: false })).toBeInTheDocument()
+    // Saved ~1s after typing stops, as one replace over the paragraph.
+    await waitFor(
+      () =>
+        expect(body).toEqual({
+          start_token_id: '00000000-0000-0000-0000-0000000000k1',
+          end_token_id: '00000000-0000-0000-0000-0000000000k2',
+          text: expect.stringContaining('again'),
+        }),
+      { timeout: 3000 },
+    )
   })
 
   it('highlights the matched token for a pending transcript search result', async () => {
@@ -465,6 +430,10 @@ describe('VideoWorkspace', () => {
     expect(await screen.findByText('Hola', { exact: false })).toBeInTheDocument()
     expect(screen.getByText('Original')).toBeInTheDocument()
     expect(screen.getByText('Translation (es)')).toBeInTheDocument()
+    // Both panes are editors: a translation is edited independently.
+    await waitFor(() =>
+      expect(document.querySelectorAll('[contenteditable="true"]')).toHaveLength(2),
+    )
     // The original pane is still there alongside the translation.
     expect(screen.getByText('Hello', { exact: false })).toBeInTheDocument()
 
@@ -483,7 +452,7 @@ describe('VideoWorkspace', () => {
     expect(await screen.findByText('Could not load this video.')).toBeInTheDocument()
   })
 
-  it('toggles play/pause on Space, but not while typing in a text field', async () => {
+  it('toggles play/pause on Space, but not while typing in the transcript', async () => {
     handlers()
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => {})
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -495,13 +464,13 @@ describe('VideoWorkspace', () => {
       fireEvent.keyDown(document, { code: 'Space' })
       expect(play).toHaveBeenCalledTimes(1)
 
-      // Editing a token's text needs the space bar for word-splitting, so the
-      // global player shortcut must not fire while an editable field is focused.
-      const worldToken = await screen.findByText('world', { exact: false })
-      fireEvent.mouseDown(worldToken)
-      fireEvent.mouseUp(document)
-      const input = await screen.findByDisplayValue('world')
-      fireEvent.keyDown(input, { code: 'Space' })
+      // The transcript is a text editor: Space there types a space.
+      const editor = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[contenteditable="true"]')
+        expect(el).not.toBeNull()
+        return el as HTMLElement
+      })
+      fireEvent.keyDown(editor, { code: 'Space' })
       expect(play).toHaveBeenCalledTimes(1)
       expect(pause).not.toHaveBeenCalled()
     } finally {

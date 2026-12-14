@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from app.models.folder import Folder
 from app.models.membership import MembershipRole, ProjectMembership
@@ -194,3 +196,62 @@ def test_create_translation_skips_empty_translation_segment(
     # An empty translation contributes no segment/tokens.
     tokens = _tokens_in_order(db_session, translation.id)
     assert [t.original_text for t in tokens] == ["Uno", "dos"]
+
+
+def _segment_flags(db: Session, transcript_id: object) -> list[bool]:
+    return list(
+        db.execute(
+            select(TranscriptSegment.starts_paragraph)
+            .where(TranscriptSegment.transcript_id == transcript_id)
+            .order_by(TranscriptSegment.position)
+        ).scalars()
+    )
+
+
+def test_translation_carries_paragraph_breaks(db_session: Session, user: User) -> None:
+    source = _source_transcript(db_session, user)
+    second = (
+        db_session.execute(
+            select(TranscriptSegment)
+            .where(TranscriptSegment.transcript_id == source.id)
+            .order_by(TranscriptSegment.position.desc())
+        )
+        .scalars()
+        .first()
+    )
+    assert second is not None
+    second.starts_paragraph = True
+    db_session.flush()
+
+    translation = create_translation_transcript(
+        db_session,
+        source,
+        collect_source_segments(db_session, source),
+        ["Hola mundo", "Uno dos tres"],
+        target_language="es",
+        created_by=user.id,
+    )
+    db_session.flush()
+
+    assert _segment_flags(db_session, translation.id) == [False, True]
+
+
+def test_paragraph_break_on_a_skipped_segment_moves_to_the_next(
+    db_session: Session, user: User
+) -> None:
+    source = _source_transcript(db_session, user)
+    first, second = collect_source_segments(db_session, source)
+    # The flagged middle segment translates to nothing, so it's skipped.
+    flagged = [first, replace(second, starts_paragraph=True), second]
+
+    translation = create_translation_transcript(
+        db_session,
+        source,
+        flagged,
+        ["Hola mundo", "", "Uno dos tres"],
+        target_language="es",
+        created_by=user.id,
+    )
+    db_session.flush()
+
+    assert _segment_flags(db_session, translation.id) == [False, True]

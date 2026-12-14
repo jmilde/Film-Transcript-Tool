@@ -175,6 +175,21 @@ The player displays:
 
 # 8. Transcript Viewer
 
+Transcripts — the original and a side-by-side translation alike — are shown
+in an editor: users click anywhere and
+type, like a text document, while the structured model (tokens with ids and
+timing, segments, anchors) is kept underneath. Text saves about a second after
+typing stops; Enter inserts a paragraph break, Backspace at a paragraph's
+start joins it with the one before, and ⌘/Ctrl+S saves immediately. For
+viewer-role members it is read-only, and a click seeks to the word. The
+design and its measurements are in
+`docs/specs/2026-12-14-transcript-editor-design.md`.
+
+Each transcript is edited independently: editing a translation never changes
+the original (`docs/500_transcript_model.md` §13). The loading and empty
+states use the read-only viewer, which works as described in the rest of this
+section (and §10's edit popup).
+
 The transcript viewer displays:
 
 - speaker name
