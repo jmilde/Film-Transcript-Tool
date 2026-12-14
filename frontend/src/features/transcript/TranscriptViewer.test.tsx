@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
@@ -38,6 +38,7 @@ const TRANSCRIPT: Transcript = {
     {
       id: 'seg-1',
       speaker_id: 'spk-1',
+      starts_paragraph: false,
       tokens: [
         {
           id: 'tok-a',
@@ -546,10 +547,16 @@ describe('TranscriptViewer', () => {
     const crossSegmentTranscript: Transcript = {
       ...TRANSCRIPT,
       segments: [
-        { id: 'seg-1', speaker_id: 'spk-1', tokens: [TRANSCRIPT.segments[0].tokens[0]] },
+        {
+          id: 'seg-1',
+          speaker_id: 'spk-1',
+          starts_paragraph: false,
+          tokens: [TRANSCRIPT.segments[0].tokens[0]],
+        },
         {
           id: 'seg-2',
           speaker_id: 'spk-1',
+          starts_paragraph: false,
           tokens: [{ ...TRANSCRIPT.segments[0].tokens[1], segment_id: 'seg-2' }],
         },
       ],
@@ -853,16 +860,19 @@ describe('TranscriptViewer', () => {
         {
           id: 'seg-1',
           speaker_id: 'spk-1',
+          starts_paragraph: false,
           tokens: [TRANSCRIPT.segments[0].tokens[0]],
         },
         {
           id: 'seg-2',
           speaker_id: 'spk-1',
+          starts_paragraph: false,
           tokens: [TRANSCRIPT.segments[0].tokens[1]],
         },
         {
           id: 'seg-3',
           speaker_id: 'spk-2',
+          starts_paragraph: false,
           tokens: [TRANSCRIPT.segments[0].tokens[2]],
         },
       ],
@@ -927,6 +937,207 @@ describe('TranscriptViewer', () => {
 
     await waitFor(() =>
       expect(requests).toEqual([{ segmentId: 'seg-1', body: { speaker_id: 'spk-2' } }]),
+    )
+  })
+
+  it('starts a new paragraph mid-segment by splitting with the paragraph flag', async () => {
+    const requests: { segmentId: string; body: unknown }[] = []
+    server.use(
+      http.post('http://localhost:8000/segments/:segmentId/split', async ({ request, params }) => {
+        requests.push({ segmentId: params.segmentId as string, body: await request.json() })
+        return HttpResponse.json([
+          { id: 'seg-1', speaker_id: 'spk-1', starts_paragraph: false },
+          { id: 'seg-new', speaker_id: 'spk-1', starts_paragraph: true },
+        ])
+      }),
+    )
+    renderViewer()
+
+    fireEvent.mouseDown(screen.getByText('world'))
+    fireEvent.mouseEnter(screen.getByText('again'))
+    fireEvent.mouseUp(document)
+    await userEvent.click(screen.getByRole('button', { name: 'New paragraph here' }))
+
+    await waitFor(() =>
+      expect(requests).toEqual([
+        { segmentId: 'seg-1', body: { token_id: 'tok-b', starts_paragraph: true } },
+      ]),
+    )
+  })
+
+  it('does not offer a new paragraph when the selection already starts one', () => {
+    renderViewer()
+
+    fireEvent.mouseDown(screen.getByText('Hello'))
+    fireEvent.mouseEnter(screen.getByText('world'))
+    fireEvent.mouseUp(document)
+
+    expect(screen.queryByRole('button', { name: 'New paragraph here' })).not.toBeInTheDocument()
+  })
+
+  function renderSegments(segments: Transcript['segments']) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <TranscriptViewer
+          transcript={{ ...TRANSCRIPT, segments }}
+          speakers={[SPEAKER, OTHER_SPEAKER]}
+          isLoading={false}
+          onSeekToken={vi.fn()}
+          onPlaySelection={vi.fn()}
+          onPlayFrom={vi.fn()}
+          canEdit
+          videoId="vid-1"
+        />
+      </QueryClientProvider>,
+    )
+  }
+  const [HELLO, WORLD, AGAIN] = TRANSCRIPT.segments[0].tokens
+
+  it('flags an existing segment instead of splitting when the word already starts one', async () => {
+    const requests: { segmentId: string; body: unknown }[] = []
+    server.use(
+      http.patch('http://localhost:8000/segments/:segmentId', async ({ request, params }) => {
+        requests.push({ segmentId: params.segmentId as string, body: await request.json() })
+        return HttpResponse.json({
+          id: params.segmentId,
+          speaker_id: 'spk-1',
+          starts_paragraph: true,
+        })
+      }),
+    )
+    // Two unflagged segments flow as one paragraph: "Hello | world again".
+    renderSegments([
+      { id: 'seg-1', speaker_id: 'spk-1', starts_paragraph: false, tokens: [HELLO] },
+      {
+        id: 'seg-2',
+        speaker_id: 'spk-1',
+        starts_paragraph: false,
+        tokens: [
+          { ...WORLD, segment_id: 'seg-2' },
+          { ...AGAIN, segment_id: 'seg-2' },
+        ],
+      },
+    ])
+
+    fireEvent.mouseDown(screen.getByText('world'))
+    fireEvent.mouseEnter(screen.getByText('again'))
+    fireEvent.mouseUp(document)
+    await userEvent.click(screen.getByRole('button', { name: 'New paragraph here' }))
+
+    await waitFor(() =>
+      expect(requests).toEqual([{ segmentId: 'seg-2', body: { starts_paragraph: true } }]),
+    )
+  })
+
+  it('removes a user paragraph break, but offers no join for speaker or plain segment boundaries', async () => {
+    const requests: { segmentId: string; body: unknown }[] = []
+    server.use(
+      http.patch('http://localhost:8000/segments/:segmentId', async ({ request, params }) => {
+        requests.push({ segmentId: params.segmentId as string, body: await request.json() })
+        return HttpResponse.json({
+          id: params.segmentId,
+          speaker_id: 'spk-1',
+          starts_paragraph: false,
+        })
+      }),
+    )
+    renderSegments([
+      { id: 'seg-1', speaker_id: 'spk-1', starts_paragraph: false, tokens: [HELLO] },
+      {
+        id: 'seg-2',
+        speaker_id: 'spk-1',
+        starts_paragraph: true,
+        tokens: [{ ...WORLD, segment_id: 'seg-2' }],
+      },
+      {
+        id: 'seg-3',
+        speaker_id: 'spk-2',
+        starts_paragraph: false,
+        tokens: [{ ...AGAIN, segment_id: 'seg-3' }],
+      },
+    ])
+
+    const joins = screen.getAllByRole('button', { name: 'Join with previous paragraph' })
+    expect(joins).toHaveLength(1)
+    await userEvent.click(joins[0])
+
+    await waitFor(() =>
+      expect(requests).toEqual([{ segmentId: 'seg-2', body: { starts_paragraph: false } }]),
+    )
+  })
+
+  it('changes the speaker of a range in the middle of a paragraph', async () => {
+    const calls: string[] = []
+    let nextId = 0
+    server.use(
+      http.post('http://localhost:8000/segments/:segmentId/split', async ({ request, params }) => {
+        const body = (await request.json()) as { token_id: string }
+        calls.push(`split ${params.segmentId as string} at ${body.token_id}`)
+        nextId += 1
+        return HttpResponse.json([
+          { id: params.segmentId, speaker_id: 'spk-1' },
+          { id: `seg-new-${nextId}`, speaker_id: 'spk-1' },
+        ])
+      }),
+      http.patch('http://localhost:8000/segments/:segmentId', async ({ request, params }) => {
+        const body = (await request.json()) as { speaker_id: string }
+        calls.push(`speaker ${params.segmentId as string} = ${body.speaker_id}`)
+        return HttpResponse.json({ id: params.segmentId, speaker_id: body.speaker_id })
+      }),
+    )
+    const transcript: Transcript = {
+      ...TRANSCRIPT,
+      segments: [
+        {
+          ...TRANSCRIPT.segments[0],
+          tokens: [
+            ...TRANSCRIPT.segments[0].tokens,
+            {
+              ...TRANSCRIPT.segments[0].tokens[2],
+              id: 'tok-d',
+              text: 'friend',
+              start_time: 3,
+              end_time: 4,
+            },
+          ],
+        },
+      ],
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <TranscriptViewer
+          transcript={transcript}
+          speakers={[SPEAKER, OTHER_SPEAKER]}
+          isLoading={false}
+          onSeekToken={vi.fn()}
+          onPlaySelection={vi.fn()}
+          onPlayFrom={vi.fn()}
+          canEdit
+          videoId="vid-1"
+        />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.mouseDown(screen.getByText('world'))
+    fireEvent.mouseEnter(screen.getByText('again'))
+    fireEvent.mouseUp(document)
+    await userEvent.click(screen.getByRole('button', { name: 'Change speaker…' }))
+    await userEvent.click(
+      within(screen.getByRole('group', { name: 'Choose speaker' })).getByRole('button', {
+        name: 'Alex',
+      }),
+    )
+
+    // Split off "world again" from "Hello", then "friend" from it, and credit
+    // only the middle piece.
+    await waitFor(() =>
+      expect(calls).toEqual([
+        'split seg-1 at tok-b',
+        'split seg-new-1 at tok-d',
+        'speaker seg-new-1 = spk-2',
+      ]),
     )
   })
 
@@ -1018,6 +1229,7 @@ describe('TranscriptViewer virtualization', () => {
       {
         id: 'seg-1',
         speaker_id: 'spk-1',
+        starts_paragraph: false,
         tokens: Array.from({ length: 100 }, (_, i) => longToken(i)),
       },
     ],

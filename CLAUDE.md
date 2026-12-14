@@ -37,7 +37,7 @@ Never commit directly to `main`. Do all new development on a feature branch, and
 | `docs/200_user_workflow.md` | End-to-end user workflows, independent of implementation |
 | `docs/300_architecture.md` | System components and their responsibilities |
 | `docs/400_database.md` | Relational data model and field definitions |
-| `docs/500_transcript_model.md` | Transcript editing model (currently empty — not yet written) |
+| `docs/500_transcript_model.md` | Transcript editing model (tokens, segments, edit operations) |
 | `docs/600_processing_pipeline.md` | Async video processing pipeline and job states |
 | `docs/700_backend_api.md` | REST API surface (routes, request/response shapes) |
 | `docs/800_frontend.md` | Frontend structure and UI behavior |

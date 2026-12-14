@@ -25,6 +25,10 @@ export type TranscriptRow =
       startIndex: number
       endIndex: number
       isLastOfGroup: boolean
+      /** The segment whose user-inserted paragraph break starts this chunk
+       * (removable via "Join with previous paragraph"); `null` for a chunk
+       * started by a speaker change or the automatic time-based chunking. */
+      paragraphSegmentId: string | null
     }
 
 export interface TranscriptRowsResult {
@@ -43,6 +47,7 @@ export interface TranscriptRowsResult {
 export function buildTranscriptRows(
   speakerGroups: SpeakerGroup[],
   tokenIndex: Map<string, number>,
+  paragraphStarts: ReadonlySet<string> = new Set(),
 ): TranscriptRowsResult {
   const rows: TranscriptRow[] = []
   const tokenRowIndex = new Map<string, number>()
@@ -56,8 +61,11 @@ export function buildTranscriptRows(
       segmentIds: group.segmentIds,
       isFirstRow: rows.length === 0,
     })
-    const chunks = chunkTokens(group.tokens)
+    const chunks = chunkTokens(group.tokens, paragraphStarts)
     chunks.forEach((chunk, i) => {
+      const previous = i > 0 ? chunks[i - 1][chunks[i - 1].length - 1].segment_id : null
+      const current = chunk[0].segment_id
+      const userBreak = previous !== null && previous !== current && paragraphStarts.has(current)
       const startIndex = tokenIndex.get(chunk[0].id)
       const endIndex = tokenIndex.get(chunk[chunk.length - 1].id)
       if (startIndex === undefined || endIndex === undefined) return
@@ -70,6 +78,7 @@ export function buildTranscriptRows(
         startIndex,
         endIndex,
         isLastOfGroup: i === chunks.length - 1,
+        paragraphSegmentId: userBreak ? current : null,
       })
       for (const token of chunk) tokenRowIndex.set(token.id, rowIndex)
     })

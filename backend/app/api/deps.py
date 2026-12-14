@@ -23,6 +23,7 @@ from app.models.transcript import Transcript, TranscriptSegment, TranscriptToken
 from app.models.user import User
 from app.models.video import Video
 from app.schemas.token import TokenMergeRequest
+from app.schemas.transcript import SegmentMergeRequest
 from app.storage.base import Storage
 from app.storage.factory import get_local_storage
 
@@ -265,6 +266,29 @@ def require_export_access(
         raise NotFoundError("Export not found")
     _require_membership(db, export.project_id, user.id)
     return export
+
+
+@dataclass
+class SegmentMergeContext:
+    """Resolved, authorized segments for a segment merge, in request order."""
+
+    first: TranscriptSegment
+    second: TranscriptSegment
+
+
+def require_segment_merge_context(
+    payload: SegmentMergeRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> SegmentMergeContext:
+    """Load both segments of a merge request and require EDITOR on their project."""
+    first, second = (db.get(TranscriptSegment, sid) for sid in payload.segment_ids)
+    if first is None or second is None:
+        raise NotFoundError("Segment not found")
+    if first.project_id != second.project_id:
+        raise ForbiddenError("Segments belong to different projects")
+    _require_membership(db, first.project_id, user.id, min_role=MembershipRole.EDITOR)
+    return SegmentMergeContext(first=first, second=second)
 
 
 @dataclass

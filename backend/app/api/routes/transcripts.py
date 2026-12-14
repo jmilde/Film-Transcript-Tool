@@ -5,12 +5,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    SegmentMergeContext,
     require_min_role,
     require_segment_access,
+    require_segment_merge_context,
     require_transcript_access,
     require_video_access,
 )
-from app.core.errors import BadRequestError
+from app.core.errors import BadRequestError, NotFoundError
 from app.db.session import get_db
 from app.models.job import JobStatus, JobType, ProcessingJob
 from app.models.membership import MembershipRole
@@ -20,14 +22,17 @@ from app.models.video import Video
 from app.schemas.transcript import (
     ReindexResponse,
     SegmentRead,
-    SegmentSpeakerUpdate,
+    SegmentSplitRequest,
     SegmentSummary,
+    SegmentUpdate,
     TokenRead,
     TranscriptRead,
     TranscriptSummary,
     TranslationCreate,
     TranslationResponse,
 )
+from app.services.reembed import schedule_reembed
+from app.services.segments import merge_segments, split_segment
 
 router = APIRouter(tags=["transcripts"])
 
@@ -89,6 +94,7 @@ def get_transcript(
             SegmentRead(
                 id=segment.id,
                 speaker_id=segment.speaker_id,
+                starts_paragraph=segment.starts_paragraph,
                 tokens=[
                     TokenRead(
                         id=token.id,
@@ -168,21 +174,62 @@ def reindex_transcript(
 
 
 @router.patch("/segments/{segment_id}", response_model=SegmentSummary)
-def update_segment_speaker(
-    payload: SegmentSpeakerUpdate,
+def update_segment(
+    payload: SegmentUpdate,
     segment: TranscriptSegment = Depends(require_segment_access),
     db: Session = Depends(get_db),
 ) -> TranscriptSegment:
-    """Reassign which speaker is credited for a segment — distinct from
-    renaming a speaker (``PATCH /speakers/{id}``), which changes that
-    speaker's display name everywhere they're credited instead."""
-    if payload.speaker_id is not None:
-        speaker = db.get(Speaker, payload.speaker_id)
-        transcript = db.get(Transcript, segment.transcript_id)
-        assert transcript is not None
-        if speaker is None or speaker.video_id != transcript.video_id:
-            raise BadRequestError("speaker_id does not belong to this video")
-    segment.speaker_id = payload.speaker_id
+    """Change a segment's speaker and/or paragraph break; omitted fields stay.
+
+    Reassigning the speaker is distinct from renaming a speaker
+    (``PATCH /speakers/{id}``), which changes that speaker's display name
+    everywhere they're credited instead. Neither field touches token text, so
+    no re-embed is needed."""
+    fields = payload.model_fields_set
+    if "speaker_id" in fields:
+        if payload.speaker_id is not None:
+            speaker = db.get(Speaker, payload.speaker_id)
+            transcript = db.get(Transcript, segment.transcript_id)
+            assert transcript is not None
+            if speaker is None or speaker.video_id != transcript.video_id:
+                raise BadRequestError("speaker_id does not belong to this video")
+        segment.speaker_id = payload.speaker_id
+    if "starts_paragraph" in fields:
+        if payload.starts_paragraph is None:
+            raise BadRequestError("starts_paragraph must be true or false")
+        segment.starts_paragraph = payload.starts_paragraph
     db.commit()
     db.refresh(segment)
     return segment
+
+
+@router.post("/segments/{segment_id}/split", response_model=list[SegmentSummary])
+def split_segment_route(
+    payload: SegmentSplitRequest,
+    segment: TranscriptSegment = Depends(require_segment_access),
+    db: Session = Depends(get_db),
+) -> list[TranscriptSegment]:
+    """Start a new segment (same speaker) at ``token_id``: a paragraph break,
+    or the first step of a mid-segment speaker change. Returns both halves."""
+    token = db.get(TranscriptToken, payload.token_id)
+    if token is None:
+        raise NotFoundError("Token not found")
+    new_segment = split_segment(db, segment, token, starts_paragraph=payload.starts_paragraph)
+    schedule_reembed(db, segment.transcript_id)
+    db.commit()
+    db.refresh(segment)
+    db.refresh(new_segment)
+    return [segment, new_segment]
+
+
+@router.post("/segments/merge", response_model=SegmentSummary)
+def merge_segments_route(
+    context: SegmentMergeContext = Depends(require_segment_merge_context),
+    db: Session = Depends(get_db),
+) -> TranscriptSegment:
+    """Join two adjacent segments, keeping the first one's id and speaker."""
+    merged = merge_segments(db, context.first, context.second)
+    schedule_reembed(db, merged.transcript_id)
+    db.commit()
+    db.refresh(merged)
+    return merged

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.transcript import TranscriptType
 
@@ -33,13 +33,34 @@ class SegmentRead(BaseModel):
     # Tokens inherit their speaker through the segment; the frontend joins this
     # against GET /videos/{id}/speakers so a speaker rename propagates for free.
     speaker_id: uuid.UUID | None
+    # A user-inserted paragraph break before this segment (speaker changes
+    # start a paragraph anyway).
+    starts_paragraph: bool
     tokens: list[TokenRead]
 
 
-class SegmentSpeakerUpdate(BaseModel):
+class SegmentUpdate(BaseModel):
+    """Partial update: only the fields present in the body are changed."""
+
     # Which speaker is credited for this segment — distinct from renaming a
     # speaker (PATCH /speakers/{id}). Null clears attribution.
-    speaker_id: uuid.UUID | None
+    speaker_id: uuid.UUID | None = None
+    # Insert (true) or remove (false) a paragraph break before this segment.
+    starts_paragraph: bool | None = None
+
+
+class SegmentSplitRequest(BaseModel):
+    # The token that starts the new segment; it and everything after it move.
+    token_id: uuid.UUID
+    # Whether the new segment also starts a paragraph ("New paragraph here");
+    # false for a split that only isolates a range for a speaker change.
+    starts_paragraph: bool = False
+
+
+class SegmentMergeRequest(BaseModel):
+    # Two adjacent segments of one transcript, in transcript order. The merged
+    # segment keeps the first one's id and speaker.
+    segment_ids: list[uuid.UUID] = Field(min_length=2, max_length=2)
 
 
 class SegmentSummary(BaseModel):
@@ -47,6 +68,7 @@ class SegmentSummary(BaseModel):
 
     id: uuid.UUID
     speaker_id: uuid.UUID | None
+    starts_paragraph: bool
 
 
 class TranscriptRead(BaseModel):

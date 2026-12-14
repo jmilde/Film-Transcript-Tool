@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useUpdateSpeaker } from '../../api/hooks/useSpeakers'
+import { speakerLabel } from './speakerLabel'
 import type { Speaker } from '../../api/hooks/useSpeakers'
 
 interface SpeakerBarProps {
@@ -93,7 +94,7 @@ function SpeakerChip({
         canEdit ? 'hover:border-brand hover:bg-brand-subtle' : ''
       }`}
     >
-      {speaker.name ?? 'Unnamed speaker'}
+      {speakerLabel(speaker)}
     </button>
   )
 }

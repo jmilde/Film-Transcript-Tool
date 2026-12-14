@@ -42,11 +42,13 @@ class Transcript(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 
 class TranscriptSegment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """A readable block of speech grouping tokens under one speaker.
+    """A block of speech grouping tokens under one speaker.
 
-    Segments are a display/structural unit, not the editable unit; a segment
-    boundary marks a speaker change or structural break, which is why tokens
-    cannot be merged across segments.
+    Initially one provider utterance — phrase-sized, split at short pauses —
+    so segments are structural units (subtitle blocks in SRT), not paragraphs;
+    a paragraph starts at a speaker change or at a segment flagged
+    ``starts_paragraph``. A segment boundary is why tokens cannot be merged
+    across segments.
     """
 
     __tablename__ = "transcript_segments"
@@ -65,6 +67,9 @@ class TranscriptSegment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     # Fractional ordering within the transcript; NUMERIC lets edits insert
     # between existing positions without renumbering.
     position: Mapped[Decimal] = mapped_column(Numeric)
+    # A user-inserted paragraph break before this segment. Speaker changes
+    # start a paragraph regardless; the viewer adds its own time-based breaks.
+    starts_paragraph: Mapped[bool] = mapped_column(default=False, server_default="false")
 
 
 class TranscriptToken(Base, UUIDPrimaryKeyMixin, TimestampMixin, OwnedMixin):

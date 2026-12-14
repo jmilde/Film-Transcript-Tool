@@ -17,8 +17,13 @@ function token(id: string, start: number, end: number) {
 }
 
 const segments: Segment[] = [
-  { id: 's1', speaker_id: null, tokens: [token('a', 0, 1), token('b', 1, 2)] },
-  { id: 's2', speaker_id: null, tokens: [token('c', 5, 6)] },
+  {
+    id: 's1',
+    speaker_id: null,
+    starts_paragraph: false,
+    tokens: [token('a', 0, 1), token('b', 1, 2)],
+  },
+  { id: 's2', speaker_id: null, starts_paragraph: false, tokens: [token('c', 5, 6)] },
 ]
 
 describe('findActiveTokenId', () => {

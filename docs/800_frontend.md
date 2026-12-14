@@ -178,8 +178,17 @@ The player displays:
 The transcript viewer displays:
 
 - speaker name
-- transcript segments
+- transcript paragraphs, each with its start timecode
 - tokens
+
+Paragraphs start at a speaker change, at a user-inserted paragraph break
+(a segment's `starts_paragraph`, see `docs/500_transcript_model.md` §4), or
+where long runs are chunked automatically (~30s, preferring sentence ends).
+Hovering a user-inserted paragraph shows a "Join with previous paragraph"
+button that removes the break. Automatic breaks have no such button.
+
+Unnamed speakers are labelled by their diarization number ("Speaker 1",
+"Speaker 2", …) so they stay distinguishable.
 
 Active tokens are highlighted during playback.
 
@@ -225,6 +234,10 @@ Available actions:
 - copy
 - add to document (queues a clip block insert into the document panel's
   active document — see §19)
+- new paragraph here — inserts a paragraph break before the first selected
+  word (only offered when that word doesn't already start a paragraph)
+- change speaker… — credits just the selected words to another speaker,
+  splitting segments at the selection's edges when they fall mid-segment
 
 Backspace/Delete also deletes the current selection directly (without
 opening the edit popup first), as long as focus isn't inside a text input

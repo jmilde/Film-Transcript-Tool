@@ -355,12 +355,21 @@ speaker_id
 
 position
 
+starts_paragraph
+
 created_at
 
 updated_at
 ```
 
 Segment text is generated from tokens.
+
+Initially a segment is one provider utterance (phrase-sized), so segments are
+not paragraphs. `starts_paragraph` (default false) marks a user-inserted
+paragraph break before the segment — see `docs/500_transcript_model.md` §4.
+
+Segment rows hold no user-authored text, so they record only
+`created_at`/`updated_at`, not `created_by`/`updated_by`.
 
 ---
 
