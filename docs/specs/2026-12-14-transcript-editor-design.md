@@ -1,8 +1,8 @@
 # Transcript Editor (free typing) — Spike Results and Design
 
-**Status:** Spike, phases 1 and 2 done. Not user-facing: the editor is only reachable
-in development, via `?editor=spike` on a video page or the synthetic trial page
-`/dev/editor-spike`.
+**Status:** Shipped for original transcripts: the video page uses the editor
+(translations keep the read-only viewer). The synthetic performance trial page
+`/dev/editor-spike` is still available in development.
 
 **Question:** Can the transcript be edited like a normal text document — click
 anywhere and type — while keeping the structured model underneath (tokens with
@@ -174,12 +174,14 @@ Fixed since phase 2:
 Still open:
 
 - **Rebuilds** remain for cross-speaker joins and speaker changes (rare).
-- **No automatic chunking.** Paragraphs are only real breaks (speaker change
-  or user break), so long monologues read as long paragraphs. The viewer's
-  ~30 s chunking could come back as visual-only spacing.
-- **Hover preview** of a comment from the transcript (the viewer's
-  `hoveredId`) isn't wired; click-to-select is.
 - **Translations side by side** stay on the read-only viewer.
+
+Also added when switching the video page over: display-only timecodes at each
+paragraph start plus visual breaks inside long paragraphs (the viewer's
+~30 s / sentence-end rule, not stored or editable); hovering a comment
+previews its range; the selection is mirrored into the shared selection store
+(search/chat navigation and the comments panel's jump-to-range select text in
+the editor); a viewer's click seeks; ⌘/Ctrl+S saves immediately.
 
 ## 6. Open questions
 
@@ -195,7 +197,7 @@ Still open:
 
 ## 7. Recommendation
 
-The blockers from phase 2 are fixed (§5). Replace the read-only viewer with
-the editor for the original transcript; keep the viewer for translations
-until the editor is used for those too. Worth doing alongside: automatic
-visual chunking of long paragraphs, and comment hover preview.
+Done: the editor replaced the read-only viewer for original transcripts.
+Next candidates: the editor for translations too (then the viewer can go),
+and local transforms for the remaining full rebuilds (cross-speaker joins,
+speaker changes).

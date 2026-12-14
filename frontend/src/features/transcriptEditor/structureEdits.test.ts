@@ -20,7 +20,11 @@ function token(id: string, segmentId: string) {
   }
 }
 
-const schema = getSchema(transcriptExtensions({ current: { onEnter: () => {}, onJoin: () => {} } }))
+const schema = getSchema(
+  transcriptExtensions({
+    current: { onEnter: () => {}, onJoin: () => {}, onSave: () => {} },
+  }),
+)
 
 function stateOf(segments: Transcript['segments']) {
   const transcript: Transcript = {

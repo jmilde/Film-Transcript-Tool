@@ -105,6 +105,7 @@ export function EditorSpike() {
             canEdit
             currentTime={currentTime}
             videoId="synthetic"
+            onSeekToken={setCurrentTime}
             onPlayFrom={setCurrentTime}
             onPlaySelection={setCurrentTime}
             replaceRange={mockReplace}

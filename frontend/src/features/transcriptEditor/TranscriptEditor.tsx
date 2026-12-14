@@ -87,6 +87,8 @@ interface TranscriptEditorProps {
   canEdit: boolean
   currentTime: number
   videoId: string
+  /** Seek without playing — a viewer's plain click on a word. */
+  onSeekToken: (seconds: number) => void
   onPlayFrom: (seconds: number) => void
   onPlaySelection: (start: number, end: number) => void
   /** Persists one paragraph's text (`POST /tokens/replace`); returns the
@@ -123,7 +125,8 @@ async function setHighlight(tokenId: string, isHighlighted: boolean) {
 }
 
 /**
- * SPIKE — a free-typing transcript editor (TipTap) over the structured model.
+ * The free-typing transcript editor (TipTap) over the structured model —
+ * see `docs/specs/2026-12-14-transcript-editor-design.md`.
  *
  * Text: the user types freely; ~1s after typing stops, each paragraph whose
  * text differs from what the server last confirmed is saved as one
@@ -142,6 +145,7 @@ export function TranscriptEditor({
   canEdit,
   currentTime,
   videoId,
+  onSeekToken,
   onPlayFrom,
   onPlaySelection,
   replaceRange,
@@ -154,8 +158,22 @@ export function TranscriptEditor({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorRef = useRef<Editor | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const callbacks = useRef({ replaceRange, onSaved, onPlayFrom, reloadTranscript, segmentApi })
-  callbacks.current = { replaceRange, onSaved, onPlayFrom, reloadTranscript, segmentApi }
+  const callbacks = useRef({
+    replaceRange,
+    onSaved,
+    onPlayFrom,
+    onSeekToken,
+    reloadTranscript,
+    segmentApi,
+  })
+  callbacks.current = {
+    replaceRange,
+    onSaved,
+    onPlayFrom,
+    onSeekToken,
+    reloadTranscript,
+    segmentApi,
+  }
   // The last known document, so pending text can still be saved after the
   // editor is destroyed (navigating away within the debounce).
   const lastDoc = useRef<PMNode | null>(null)
@@ -176,7 +194,11 @@ export function TranscriptEditor({
     if (overlays) tr.setMeta(overlaysKey, overlays)
     editor.view.dispatch(tr)
   }
-  const handlers = useRef<StructureHandlers>({ onEnter: () => {}, onJoin: () => {} })
+  const handlers = useRef<StructureHandlers>({
+    onEnter: () => {},
+    onJoin: () => {},
+    onSave: () => {},
+  })
 
   // ----- text save loop ------------------------------------------------------
 
@@ -340,6 +362,7 @@ export function TranscriptEditor({
   }
 
   handlers.current = {
+    onSave: () => void saveAll(),
     onEnter: () =>
       void structural(async () => {
         const editor = editorRef.current!
@@ -435,6 +458,19 @@ export function TranscriptEditor({
       editable: canEdit,
       editorProps: {
         attributes: { class: 'outline-none px-4 py-2', spellcheck: 'false' },
+        handleDOMEvents: {
+          // Hovering a commented range previews it in the comments panel.
+          mouseover: (_view, event) => {
+            const el = (event.target as HTMLElement | null)?.closest('[data-comment-id]')
+            const id = el?.getAttribute('data-comment-id') ?? null
+            if (useCommentsStore.getState().hoveredId !== id) useCommentsStore.getState().hover(id)
+            return false
+          },
+          mouseleave: () => {
+            useCommentsStore.getState().hover(null)
+            return false
+          },
+        },
         handleDoubleClick(view, pos) {
           const token = view.state.doc
             .resolve(pos)
@@ -444,6 +480,15 @@ export function TranscriptEditor({
           return false
         },
         handleClick(view, pos) {
+          // Read-only (viewer role): a plain click seeks to the word, as in
+          // the read-only viewer; editors get a cursor instead.
+          if (!view.editable) {
+            const token = view.state.doc
+              .resolve(pos)
+              .marks()
+              .find((m) => m.type.name === 'token')
+            if (token) callbacks.current.onSeekToken(token.attrs.start as number)
+          }
           // A click inside a commented range selects that comment.
           const overlay = overlaysKey.getState(view.state)?.overlay
           if (!overlay) return false
@@ -459,6 +504,7 @@ export function TranscriptEditor({
         },
       },
       onCreate: () => performance.mark('transcript-editor:ready'),
+      onSelectionUpdate: ({ editor }) => syncSelectionToStore(editor),
       onUpdate: ({ editor, transaction }) => {
         lastDoc.current = editor.state.doc
         if (transaction.getMeta(FROM_SERVER)) return
@@ -577,6 +623,49 @@ export function TranscriptEditor({
     if (!matchCount) return
     setCurrentMatch((i) => (i + delta + matchCount) % matchCount)
   }
+
+  // ----- shared selection ----------------------------------------------------
+
+  // The editor's word selection is mirrored into `useSelectionStore` (the
+  // waveform's in/out markers and other panels read it), and a range set
+  // from outside (search/chat navigation) is shown as the editor selection.
+  const lastSyncedRange = useRef<string | null>(null)
+  function syncSelectionToStore(editor: Editor) {
+    const { from, to, empty } = editor.state.selection
+    const store = useSelectionStore.getState()
+    if (empty) {
+      // Only clear what this editor put there, not a range set from outside.
+      if (lastSyncedRange.current && store.range?.transcriptId === transcript.id) store.clear()
+      lastSyncedRange.current = null
+      return
+    }
+    const words = wordsIn(editor, from, to)
+    if (words.length === 0) return
+    const key = `${words[0].id}:${words[words.length - 1].id}`
+    if (key === lastSyncedRange.current) return
+    lastSyncedRange.current = key
+    store.setRange(transcript.id, words[0].id, words[words.length - 1].id)
+  }
+
+  const storeRange = useSelectionStore((s) => s.range)
+  useEffect(() => {
+    if (!editor || !storeRange || storeRange.transcriptId !== transcript.id) return
+    const key = `${storeRange.anchorTokenId}:${storeRange.focusTokenId}`
+    if (key === lastSyncedRange.current) return
+    const byId = new Map(wordRanges(editor.state.doc).map((w) => [w.id, w]))
+    const a = byId.get(storeRange.anchorTokenId)
+    const b = byId.get(storeRange.focusTokenId)
+    if (!a || !b) return
+    lastSyncedRange.current = key
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.create(editor.state.doc, Math.min(a.from, b.from), Math.max(a.to, b.to)),
+      ),
+    )
+    scrollRef.current
+      ?.querySelector(`[data-token-id="${storeRange.anchorTokenId}"]`)
+      ?.scrollIntoView({ block: 'center' })
+  }, [editor, storeRange, transcript.id])
 
   // A comments-panel "jump to range": select and reveal it.
   const revealRequest = useSelectionStore((s) => s.revealRequest)
@@ -833,7 +922,6 @@ export function TranscriptEditor({
             >
               <SearchIcon className="h-4 w-4" />
             </button>
-            <span className="font-semibold">Editor (spike)</span>
           </>
         )}
         <label className="ml-auto flex items-center gap-2">

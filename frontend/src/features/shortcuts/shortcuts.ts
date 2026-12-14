@@ -67,7 +67,14 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 export function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
   const tag = el?.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el?.isContentEditable
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    !!el?.isContentEditable ||
+    // Fallback where `isContentEditable` isn't implemented (jsdom).
+    !!el?.closest?.('[contenteditable="true"]')
+  )
 }
 
 const ARROW_WIDGETS = '[role="combobox"], [role="listbox"], [role="menu"], [role="slider"]'

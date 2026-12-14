@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useVideo } from '../api/hooks/useVideos'
@@ -88,9 +88,6 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   const transcriptLoading = transcriptsLoading || (transcriptId !== null && transcriptDetailLoading)
   const { data: comments, isLoading: commentsLoading } = useComments(transcriptId)
 
-  // DEV-ONLY: `?editor=spike` swaps in the free-typing transcript editor spike.
-  const [searchParams] = useSearchParams()
-  const editorSpike = import.meta.env.DEV && searchParams.get('editor') === 'spike'
   const queryClient = useQueryClient()
 
   // Optional right pane: a translation, chosen via TranslationControl (docs
@@ -163,6 +160,40 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     }
   }, [pendingSearch, comments, setSelectionRange])
 
+  // The original transcript is edited in place (free typing over the
+  // structured model); the read-only viewer covers its loading/empty states
+  // and translations.
+  const originalTranscriptPane =
+    transcript && transcript.segments.length > 0 ? (
+      <TranscriptEditor
+        key={transcript.id}
+        transcript={transcript}
+        speakers={speakers}
+        comments={comments}
+        canEdit={canEdit}
+        currentTime={currentTime}
+        videoId={videoId}
+        onSeekToken={seek}
+        onPlayFrom={playFrom}
+        onPlaySelection={playSelection}
+        replaceRange={postReplaceRange}
+        reloadTranscript={async () => (await refetchTranscript()).data}
+        onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', transcriptId] })}
+      />
+    ) : (
+      <TranscriptViewer
+        transcript={transcript}
+        speakers={speakers}
+        comments={comments}
+        isLoading={transcriptLoading}
+        onSeekToken={seek}
+        onPlaySelection={playSelection}
+        onPlayFrom={playFrom}
+        canEdit={canEdit}
+        videoId={videoId}
+      />
+    )
+
   const src = media ? proxyUrl(videoId, media.token) : undefined
 
   if (videoError) {
@@ -213,19 +244,7 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
                 <div className="border-b border-glass-line px-4 py-1.5 font-display text-[11px] font-semibold tracking-wide text-text-muted uppercase">
                   Original
                 </div>
-                <div className="min-h-0 flex-1">
-                  <TranscriptViewer
-                    transcript={transcript}
-                    speakers={speakers}
-                    comments={comments}
-                    isLoading={transcriptLoading}
-                    onSeekToken={seek}
-                    onPlaySelection={playSelection}
-                    onPlayFrom={playFrom}
-                    canEdit={canEdit}
-                    videoId={videoId}
-                  />
-                </div>
+                <div className="min-h-0 flex-1">{originalTranscriptPane}</div>
               </Panel>
               <Separator className="w-1.5 bg-glass-line transition-colors hover:bg-brand-subtle" />
               <Panel defaultSize="50" minSize="20" className="flex h-full flex-col">
@@ -256,34 +275,8 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
                 </div>
               </Panel>
             </Group>
-          ) : editorSpike && transcript ? (
-            <TranscriptEditor
-              transcript={transcript}
-              speakers={speakers}
-              comments={comments}
-              canEdit={canEdit}
-              currentTime={currentTime}
-              videoId={videoId}
-              onPlayFrom={playFrom}
-              onPlaySelection={playSelection}
-              replaceRange={postReplaceRange}
-              reloadTranscript={async () => (await refetchTranscript()).data}
-              onSaved={() =>
-                void queryClient.invalidateQueries({ queryKey: ['comments', transcriptId] })
-              }
-            />
           ) : (
-            <TranscriptViewer
-              transcript={transcript}
-              speakers={speakers}
-              comments={comments}
-              isLoading={transcriptLoading}
-              onSeekToken={seek}
-              onPlaySelection={playSelection}
-              onPlayFrom={playFrom}
-              canEdit={canEdit}
-              videoId={videoId}
-            />
+            originalTranscriptPane
           )}
         </Panel>
         <Separator className="w-1.5 bg-glass-line transition-colors hover:bg-brand-subtle" />

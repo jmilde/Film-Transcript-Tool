@@ -4,6 +4,8 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { MAX_SECONDS, TARGET_SECONDS, endsSentence } from '../transcript/chunkTokens'
+import { formatTime } from '../player/format'
 
 /** A paragraph of transcript: one speaker's contiguous words. Attrs are
  * bookkeeping for the save loop (see `transcriptDoc.paragraphAttrs`), never
@@ -264,6 +266,74 @@ export const Overlays = Extension.create({
   },
 })
 
+export const chunkTimecodesKey = new PluginKey<DecorationSet>('chunkTimecodes')
+
+function buildChunkTimecodes(doc: PMNode): DecorationSet {
+  const widgets: Decoration[] = []
+  const words = wordRanges(doc)
+  let w = 0
+  doc.forEach((node, offset) => {
+    const end = offset + node.nodeSize
+    let chunkStart: number | null = null
+    let previousText = ''
+    for (; w < words.length && words[w].to <= end; w++) {
+      const word = words[w]
+      const first = chunkStart === null
+      const elapsed = first ? 0 : word.start - (chunkStart as number)
+      if (
+        first ||
+        (elapsed >= TARGET_SECONDS && endsSentence(previousText)) ||
+        elapsed >= MAX_SECONDS
+      ) {
+        chunkStart = word.start
+        const time = formatTime(word.start)
+        widgets.push(
+          Decoration.widget(
+            word.from,
+            () => {
+              const el = document.createElement('span')
+              el.contentEditable = 'false'
+              el.className = `block font-mono text-small text-text-muted select-none mb-0.5${
+                first ? '' : ' pt-3'
+              }`
+              el.textContent = time
+              return el
+            },
+            { side: -1, key: `chunk-${time}-${first}`, ignoreSelection: true },
+          ),
+        )
+      }
+      previousText = doc.textBetween(word.from, word.to)
+    }
+  })
+  return DecorationSet.create(doc, widgets)
+}
+
+/**
+ * Display-only paragraph rhythm, matching the read-only viewer: a timecode at
+ * each paragraph's start, and inside long paragraphs a visual break plus
+ * timecode at a sentence end after ~30s (forced at ~45s). Nothing here is
+ * stored or editable. Rebuilt on `REINDEX_META`, shifted while typing.
+ */
+export const ChunkTimecodes = Extension.create({
+  name: 'chunkTimecodes',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: chunkTimecodesKey,
+        state: {
+          init: (_, state) => buildChunkTimecodes(state.doc),
+          apply: (tr, value, _old, state) => {
+            if (tr.getMeta(REINDEX_META)) return buildChunkTimecodes(state.doc)
+            return tr.docChanged ? value.map(tr.mapping, tr.doc) : value
+          },
+        },
+        props: { decorations: (state) => chunkTimecodesKey.getState(state) ?? null },
+      }),
+    ]
+  },
+})
+
 export interface SpeakerOption {
   id: string
   label: string
@@ -366,6 +436,7 @@ export const SpeakerLabels = Extension.create({
 export interface StructureHandlers {
   onEnter: () => void
   onJoin: (direction: 'backward' | 'forward') => void
+  onSave: () => void
 }
 
 /** Lets a transaction add or remove paragraphs (structural ops only). */
@@ -381,7 +452,7 @@ export const STRUCTURE_META = 'transcriptStructure'
 export const ParagraphStructure = Extension.create<{ handlers: { current: StructureHandlers } }>({
   name: 'paragraphStructure',
   addOptions() {
-    return { handlers: { current: { onEnter: () => {}, onJoin: () => {} } } }
+    return { handlers: { current: { onEnter: () => {}, onJoin: () => {}, onSave: () => {} } } }
   },
   addKeyboardShortcuts() {
     const handlers = this.options.handlers
@@ -395,6 +466,10 @@ export const ParagraphStructure = Extension.create<{ handlers: { current: Struct
         return true
       },
       'Shift-Enter': () => true,
+      'Mod-s': () => {
+        handlers.current.onSave()
+        return true
+      },
       Backspace: () => {
         const { empty, $from } = caret()
         if (!empty || $from.parentOffset !== 0) return false
@@ -451,6 +526,7 @@ export function transcriptExtensions(handlers: { current: StructureHandlers }) {
     TokenMark,
     NowPlaying,
     Overlays,
+    ChunkTimecodes,
     SpeakerLabels,
     ParagraphStructure.configure({ handlers }),
   ]

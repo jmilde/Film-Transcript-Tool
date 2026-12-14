@@ -175,6 +175,18 @@ The player displays:
 
 # 8. Transcript Viewer
 
+The **original** transcript is shown in an editor: users click anywhere and
+type, like a text document, while the structured model (tokens with ids and
+timing, segments, anchors) is kept underneath. Text saves about a second after
+typing stops; Enter inserts a paragraph break, Backspace at a paragraph's
+start joins it with the one before, and ⌘/Ctrl+S saves immediately. For
+viewer-role members it is read-only, and a click seeks to the word. The
+design and its measurements are in
+`docs/specs/2026-12-14-transcript-editor-design.md`.
+
+Translations, and the loading/empty states, use the read-only viewer, which
+works as described in the rest of this section (and §10's edit popup).
+
 The transcript viewer displays:
 
 - speaker name
