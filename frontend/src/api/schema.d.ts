@@ -550,6 +550,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tokens/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace
+         * @description Replace a token range's text, keeping unchanged words (and their timing).
+         */
+        post: operations["replace_tokens_replace_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tokens/{token_id}/split": {
         parameters: {
             query?: never;
@@ -1620,6 +1640,21 @@ export interface components {
         TokenMergeRequest: {
             /** Tokens */
             tokens: components["schemas"]["TokenMergeItem"][];
+            /** Text */
+            text: string;
+        };
+        /** TokenRangeReplaceRequest */
+        TokenRangeReplaceRequest: {
+            /**
+             * Start Token Id
+             * Format: uuid
+             */
+            start_token_id: string;
+            /**
+             * End Token Id
+             * Format: uuid
+             */
+            end_token_id: string;
             /** Text */
             text: string;
         };
@@ -2989,6 +3024,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_tokens_replace_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenRangeReplaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenRead"][];
                 };
             };
             /** @description Validation Error */

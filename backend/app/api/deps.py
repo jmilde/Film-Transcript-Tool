@@ -22,7 +22,7 @@ from app.models.speaker import Speaker
 from app.models.transcript import Transcript, TranscriptSegment, TranscriptToken
 from app.models.user import User
 from app.models.video import Video
-from app.schemas.token import TokenMergeRequest
+from app.schemas.token import TokenMergeRequest, TokenRangeReplaceRequest
 from app.schemas.transcript import SegmentMergeRequest
 from app.storage.base import Storage
 from app.storage.factory import get_local_storage
@@ -289,6 +289,34 @@ def require_segment_merge_context(
         raise ForbiddenError("Segments belong to different projects")
     _require_membership(db, first.project_id, user.id, min_role=MembershipRole.EDITOR)
     return SegmentMergeContext(first=first, second=second)
+
+
+@dataclass
+class RangeReplaceContext:
+    """Resolved, authorized inputs for a token range replace."""
+
+    start: TranscriptToken
+    end: TranscriptToken
+    text: str
+
+
+def require_range_replace_context(
+    payload: TokenRangeReplaceRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> RangeReplaceContext:
+    """Load both range-end tokens and require EDITOR on their project.
+
+    Sole consumer of the request body, like ``require_merge_context``.
+    """
+    start = db.get(TranscriptToken, payload.start_token_id)
+    end = db.get(TranscriptToken, payload.end_token_id)
+    if start is None or end is None:
+        raise NotFoundError("Token not found")
+    if start.project_id != end.project_id:
+        raise ForbiddenError("Tokens belong to different projects")
+    _require_membership(db, start.project_id, user.id, min_role=MembershipRole.EDITOR)
+    return RangeReplaceContext(start=start, end=end, text=payload.text)
 
 
 @dataclass

@@ -3,7 +3,9 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     MergeContext,
+    RangeReplaceContext,
     require_merge_context,
+    require_range_replace_context,
     require_token_access,
 )
 from app.core.auth import get_current_user
@@ -17,6 +19,7 @@ from app.services.tokens import (
     delete_token,
     edit_token,
     merge_tokens,
+    replace_range,
     set_token_highlight,
     split_token,
 )
@@ -88,6 +91,21 @@ def merge(
     db.commit()
     db.refresh(replacement)
     return _token_read(replacement)
+
+
+@router.post("/tokens/replace", response_model=list[TokenRead])
+def replace(
+    context: RangeReplaceContext = Depends(require_range_replace_context),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[TokenRead]:
+    """Replace a token range's text, keeping unchanged words (and their timing)."""
+    tokens = replace_range(db, context.start, context.end, context.text, user_id=user.id)
+    schedule_reembed(db, context.start.transcript_id)
+    db.commit()
+    for token in tokens:
+        db.refresh(token)
+    return [_token_read(token) for token in tokens]
 
 
 @router.post("/tokens/{token_id}/split", response_model=list[TokenRead])

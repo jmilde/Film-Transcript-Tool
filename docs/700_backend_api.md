@@ -651,6 +651,34 @@ Request:
 
 ---
 
+## Replace Token Range
+
+```
+POST /tokens/replace
+```
+
+Replaces the visible words from `start_token_id` to `end_token_id`
+(inclusive, transcript order, may span segments) with `text`, touching only
+what changed (`docs/500_transcript_model.md` §8.8): unchanged words keep their
+tokens and timing, same-count changes are edited in place, other changes
+replace just that run. Empty `text` deletes the range. Returns the range's
+visible tokens afterwards, in order. `400 TOKEN_RANGE_INVALID` if the end comes
+before the start or the tokens are in different transcripts.
+
+Request:
+
+```json
+{
+	"start_token_id": "uuid",
+	"end_token_id": "uuid",
+	"text": "Who are you?"
+}
+```
+
+Response: an array of tokens, as in `GET /transcripts/{transcript_id}`.
+
+---
+
 # 11. Comments
 
 A comment anchors to either a transcript range or a document — the two

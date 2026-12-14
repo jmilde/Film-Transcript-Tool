@@ -16,7 +16,7 @@ import {
   useDeleteTokens,
   useEditToken,
   useHighlightTokens,
-  useMergeTokens,
+  useReplaceRange,
   useSplitToken,
 } from '../../api/hooks/useTokens'
 import { transcriptAnchor, useCreateComment } from '../../api/hooks/useComments'
@@ -146,7 +146,7 @@ export function TranscriptViewer({
   const transcriptId = transcript?.id ?? ''
   const editToken = useEditToken(transcriptId)
   const deleteTokens = useDeleteTokens(transcriptId)
-  const mergeTokens = useMergeTokens(transcriptId)
+  const replaceRange = useReplaceRange(transcriptId)
   const splitToken = useSplitToken(transcriptId)
   const highlightTokens = useHighlightTokens(transcriptId)
   const reassignSegmentSpeaker = useReassignSegmentSpeaker(transcriptId)
@@ -271,11 +271,6 @@ export function TranscriptViewer({
     selectionStartSegment !== null &&
     firstSelectedRow?.kind === 'chunk' &&
     firstSelectedRow.tokens[0].id !== selectedTokens[0]?.id
-
-  const canMerge =
-    canEdit &&
-    selectedTokens.length >= 2 &&
-    selectedTokens.every((t) => t.segment_id === selectedTokens[0].segment_id)
 
   // Which tokens fall inside a comment's anchored range, and whether the
   // "strongest" (most recently unresolved) covering comment is resolved —
@@ -774,13 +769,12 @@ export function TranscriptViewer({
     setEditingText(token.text)
   }
 
-  // Clearing the draft to empty deletes the whole selection, regardless of
-  // segment span — mirrors the single-token double-click-to-clear pattern
-  // (commitEdit above), so there's one "clear text to delete" rule instead of
-  // a separate Delete action. Replacing with non-empty text is still a real
-  // merge, which the backend only allows within one segment; a cross-segment
-  // selection with non-empty text is left as a no-op (draft stays open) since
-  // there's no destination token to write it to.
+  // Clearing the draft to empty deletes the whole selection — mirrors the
+  // single-token double-click-to-clear pattern (commitEdit above), so there's
+  // one "clear text to delete" rule instead of a separate Delete action.
+  // Otherwise the typed text replaces the selection (`POST /tokens/replace`):
+  // the server keeps unchanged words and their timing, and the range may span
+  // segments. Unchanged text sends nothing.
   function confirmMerge() {
     if (mergeDraft === null) return
     const trimmed = mergeDraft.trim()
@@ -788,11 +782,16 @@ export function TranscriptViewer({
       deleteSelection()
       return
     }
-    if (!canMerge) return
-    mergeTokens.mutate({
-      tokenIds: selectedTokens.map((t) => t.id),
-      text: trimmed,
-    })
+    const first = selectedTokens[0]
+    const last = selectedTokens[selectedTokens.length - 1]
+    if (first && last && trimmed.split(/\s+/).join(' ') !== selectionInfo?.text) {
+      replaceRange.mutate({
+        startTokenId: first.id,
+        endTokenId: last.id,
+        tokenIds: selectedTokens.map((t) => t.id),
+        text: trimmed,
+      })
+    }
     setMergeDraft(null)
     clearSelection()
   }

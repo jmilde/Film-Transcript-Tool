@@ -535,12 +535,12 @@ describe('TranscriptViewer', () => {
     expect(mergeCalled).toBe(false)
   })
 
-  it('shows Edit for a cross-segment selection but does not merge non-empty replacement text', async () => {
-    let mergeCalled = false
+  it('replaces a cross-segment selection with the typed text', async () => {
+    let body: unknown
     server.use(
-      http.post('http://localhost:8000/tokens/merge', () => {
-        mergeCalled = true
-        return HttpResponse.json({})
+      http.post('http://localhost:8000/tokens/replace', async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json([])
       }),
     )
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -581,30 +581,26 @@ describe('TranscriptViewer', () => {
     fireEvent.mouseUp(document)
 
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    const mergeInput = screen.getByDisplayValue('Hello world')
-    fireEvent.change(mergeInput, { target: { value: "don't" } })
+    fireEvent.change(screen.getByDisplayValue('Hello world'), {
+      target: { value: 'Hello there, world' },
+    })
     await userEvent.click(screen.getByText('Confirm'))
 
-    await new Promise((r) => setTimeout(r, 10))
-    expect(mergeCalled).toBe(false)
-    // The draft stays open since there's no valid destination for the merge.
-    expect(screen.getByDisplayValue("don't")).toBeInTheDocument()
+    await waitFor(() =>
+      expect(body).toEqual({
+        start_token_id: 'tok-a',
+        end_token_id: 'tok-b',
+        text: 'Hello there, world',
+      }),
+    )
   })
 
-  it('merges the selection via the Edit button', async () => {
-    let body: unknown
+  it('sends nothing when the Edit draft is confirmed unchanged', async () => {
+    let called = false
     server.use(
-      http.post('http://localhost:8000/tokens/merge', async ({ request }) => {
-        body = await request.json()
-        return HttpResponse.json({
-          id: 'tok-merged',
-          segment_id: 'seg-1',
-          original_text: "don't",
-          edited_text: null,
-          text: "don't",
-          start_time: 0,
-          end_time: 2,
-        })
+      http.post('http://localhost:8000/tokens/replace', () => {
+        called = true
+        return HttpResponse.json([])
       }),
     )
     renderViewer()
@@ -612,18 +608,11 @@ describe('TranscriptViewer', () => {
     fireEvent.mouseDown(screen.getByText('Hello'))
     fireEvent.mouseEnter(screen.getByText('world'))
     fireEvent.mouseUp(document)
-
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    const mergeInput = screen.getByDisplayValue('Hello world')
-    fireEvent.change(mergeInput, { target: { value: "don't" } })
     await userEvent.click(screen.getByText('Confirm'))
 
-    await waitFor(() =>
-      expect(body).toEqual({
-        tokens: [{ token_id: 'tok-a' }, { token_id: 'tok-b' }],
-        text: "don't",
-      }),
-    )
+    await new Promise((r) => setTimeout(r, 10))
+    expect(called).toBe(false)
   })
 
   it('sends a highlight request for each selected token via the toolbar', async () => {
