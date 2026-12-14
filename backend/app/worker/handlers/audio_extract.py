@@ -3,10 +3,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.media.ffmpeg import extract_audio
-from app.models.asset import AssetType
 from app.models.job import ProcessingJob
 from app.storage import factory
-from app.worker.media import audio_key, require_asset, require_video
+from app.worker.media import audio_key, require_source_asset, require_video
 
 
 def handle_extract_audio(session: Session, job: ProcessingJob) -> dict[str, Any] | None:
@@ -22,8 +21,8 @@ def handle_extract_audio(session: Session, job: ProcessingJob) -> dict[str, Any]
     if storage.exists(key):
         return {"skipped": True, "reason": "audio already extracted", "storage_path": key}
 
-    original = require_asset(session, video.id, AssetType.ORIGINAL)
+    source = require_source_asset(session, video.id)
     output = storage.path_for(key)
-    extract_audio(storage.path_for(original.storage_path), output)
+    extract_audio(storage.path_for(source.storage_path), output)
 
     return {"storage_path": key, "size": output.stat().st_size}

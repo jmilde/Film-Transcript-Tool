@@ -176,6 +176,30 @@ def generate_proxy(input_path: Path, output_path: Path, height: int = PROXY_HEIG
     _run(proxy_args(input_path, output_path, height))
 
 
+def remux_args(input_path: Path, output_path: Path) -> list[str]:
+    """Copy the streams into a faststart MP4 without re-encoding.
+
+    Used when the source is already small enough and browser-playable (H.264
+    video, AAC or no audio), so the proxy is lossless and near-instant.
+    """
+    return [
+        FFMPEG,
+        "-y",
+        "-i",
+        str(input_path),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+
+
+def remux_to_mp4(input_path: Path, output_path: Path) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    _run(remux_args(input_path, output_path))
+
+
 # ----- waveform -------------------------------------------------------------
 
 

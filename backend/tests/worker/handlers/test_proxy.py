@@ -1,6 +1,10 @@
+from dataclasses import replace
+
+import pytest
 from app.media.ffmpeg import probe
 from app.models.asset import AssetType, VideoAsset
 from app.models.job import JobType
+from app.worker.handlers import proxy
 from app.worker.handlers.proxy import handle_generate_proxy
 from app.worker.media import find_asset
 from sqlalchemy import func, select
@@ -38,38 +42,34 @@ def test_generate_proxy_is_idempotent(media: MediaFixture) -> None:
     assert count == 1
 
 
-def test_generate_proxy_skips_low_resolution_source(media: MediaFixture) -> None:
-    media.video.height = 720
-    media.db.flush()
-    job = media.job(JobType.GENERATE_PROXY)
-
-    result = handle_generate_proxy(media.db, job)
-
-    assert result == {"skipped": True, "reason": "source already <= 720p"}
-    assert find_asset(media.db, media.video.id, AssetType.PROXY) is None
-
-
-def test_generate_proxy_transcodes_when_above_threshold(media: MediaFixture) -> None:
-    media.video.height = 1080
-    media.db.flush()
-    job = media.job(JobType.GENERATE_PROXY)
-
-    result = handle_generate_proxy(media.db, job)
+def test_generate_proxy_remuxes_small_playable_source(media: MediaFixture) -> None:
+    # The sample clip is 320x240 H.264/AAC: copied, not re-encoded.
+    result = handle_generate_proxy(media.db, media.job(JobType.GENERATE_PROXY))
 
     assert result is not None
-    assert "skipped" not in result
+    assert result["method"] == "remux"
     assert find_asset(media.db, media.video.id, AssetType.PROXY) is not None
 
 
-def test_generate_proxy_transcodes_when_height_unknown(media: MediaFixture) -> None:
-    # height is populated by the preceding EXTRACT_METADATA stage; if it's
-    # somehow still unset, fail open (transcode) rather than silently
-    # skipping proxy generation forever.
-    assert media.video.height is None
-    job = media.job(JobType.GENERATE_PROXY)
+def test_generate_proxy_transcodes_tall_source(
+    media: MediaFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = probe(media.storage.path_for(media.original_key))
+    monkeypatch.setattr(proxy, "probe", lambda _path: replace(real, height=1080))
 
-    result = handle_generate_proxy(media.db, job)
+    result = handle_generate_proxy(media.db, media.job(JobType.GENERATE_PROXY))
 
     assert result is not None
-    assert "skipped" not in result
-    assert find_asset(media.db, media.video.id, AssetType.PROXY) is not None
+    assert result["method"] == "transcode"
+
+
+def test_generate_proxy_transcodes_unplayable_codec(
+    media: MediaFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = probe(media.storage.path_for(media.original_key))
+    monkeypatch.setattr(proxy, "probe", lambda _path: replace(real, video_codec="prores"))
+
+    result = handle_generate_proxy(media.db, media.job(JobType.GENERATE_PROXY))
+
+    assert result is not None
+    assert result["method"] == "transcode"

@@ -32,7 +32,7 @@ The application MUST allow users to:
 
 The application SHOULD remain responsive while processing media.
 
-The application MUST preserve original media files.
+The application MUST NOT modify uploaded media. Once processing completes, the uploaded original is deleted and the playback proxy is the retained media file (see Video Processing).
 
 ---
 
@@ -88,9 +88,9 @@ Version 1 supports:
 
 Uploading a video creates a new video entry within the selected folder.
 
-Each uploaded video MUST retain its original file.
+The uploaded original file is kept only until processing completes; it is then deleted to save storage.
 
-The application MUST generate a proxy video for playback.
+The application MUST generate a proxy video for playback for every video. A source that is already small and browser-playable is copied into the proxy without re-encoding.
 
 The proxy MUST preserve sufficient visual quality to evaluate:
 
@@ -115,7 +115,8 @@ Processing consists of:
 4. Request transcription.
 5. Detect speakers.
 6. Store transcript.
-7. Optionally generate translated transcripts.
+7. Delete the original media and the extracted audio.
+8. Optionally generate translated transcripts.
 
 Each processing stage MUST expose its current status.
 

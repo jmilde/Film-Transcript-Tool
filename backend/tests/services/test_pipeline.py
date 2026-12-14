@@ -13,10 +13,11 @@ def test_stage_order() -> None:
     assert next_stage(JobType.GENERATE_THUMBNAIL) is JobType.GENERATE_WAVEFORM
     assert next_stage(JobType.GENERATE_WAVEFORM) is JobType.EXTRACT_AUDIO
     assert next_stage(JobType.EXTRACT_AUDIO) is JobType.TRANSCRIBE
+    assert next_stage(JobType.TRANSCRIBE) is JobType.CLEANUP_SOURCES
 
 
 def test_final_stage_has_no_next() -> None:
-    assert next_stage(JobType.TRANSCRIBE) is None
+    assert next_stage(JobType.CLEANUP_SOURCES) is None
 
 
 def test_non_pipeline_stage_has_no_next() -> None:

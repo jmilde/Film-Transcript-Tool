@@ -10,6 +10,9 @@ UPLOAD_PIPELINE: list[JobType] = [
     JobType.GENERATE_WAVEFORM,
     JobType.EXTRACT_AUDIO,
     JobType.TRANSCRIBE,
+    # Last: deletes the original and extracted audio, which the stages above
+    # read (and a failed TRANSCRIBE retry needs).
+    JobType.CLEANUP_SOURCES,
 ]
 
 FIRST_STAGE: JobType = UPLOAD_PIPELINE[0]

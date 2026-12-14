@@ -130,7 +130,7 @@ def test_completing_final_stage_enqueues_nothing(isolated_queue: Session, user: 
     job = ProcessingJob(
         video_id=video.id,
         project_id=video.project_id,
-        type=JobType.TRANSCRIBE,
+        type=JobType.CLEANUP_SOURCES,
         status=JobStatus.PENDING,
     )
     isolated_queue.add(job)
@@ -139,9 +139,9 @@ def test_completing_final_stage_enqueues_nothing(isolated_queue: Session, user: 
     def ok(session: Session, j: ProcessingJob) -> dict[str, Any] | None:
         return {"ok": True}
 
-    run_once(isolated_queue, handlers={JobType.TRANSCRIBE: ok})
+    run_once(isolated_queue, handlers={JobType.CLEANUP_SOURCES: ok})
 
-    # TRANSCRIBE is the last upload stage; nothing new is enqueued for the video.
+    # CLEANUP_SOURCES is the last upload stage; nothing new is enqueued for the video.
     remaining = (
         isolated_queue.execute(
             select(ProcessingJob).where(

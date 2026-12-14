@@ -97,8 +97,8 @@ The uploaded file is stored as the original asset.
 The original file:
 
 - MUST NOT be modified
-- MUST remain available
-- MUST be used for future exports or integrations
+- is the input for every media-preparation step
+- is deleted once processing completes (see Step 7)
 
 ---
 
@@ -118,7 +118,11 @@ This information is stored with the video.
 
 ## Step 3: Generate Proxy
 
-A playback proxy is generated.
+A playback proxy is generated for every video.
+
+A source no taller than 720p that already uses browser-playable codecs (H.264 video, AAC or no audio) is copied into an MP4 proxy without re-encoding. Every other source is transcoded.
+
+The proxy is the long-lived media file: it outlives the original and is the input if a media step is re-run later.
 
 The proxy should:
 
@@ -215,6 +219,18 @@ Tokens
 ```
 
 The application MUST NOT expose provider-specific structures to the frontend.
+
+---
+
+## Step 7: Clean Up Sources
+
+After transcription succeeds, the uploaded original and the extracted audio are deleted to save storage.
+
+This step:
+
+- runs last, so a failed earlier step can still be retried from the original
+- MUST NOT delete anything unless the proxy file exists
+- is irreversible: full-resolution footage above 720p is not retained
 
 ---
 

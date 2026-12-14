@@ -14,6 +14,7 @@ from app.media.ffmpeg import (
     probe,
     probe_args,
     proxy_args,
+    remux_args,
     thumbnail_args,
     waveform_pcm_args,
 )
@@ -71,6 +72,16 @@ def test_proxy_args_shape() -> None:
     assert "-i" in args and "/in.mp4" in args
     assert "libx264" in args
     assert "scale=-2:min(ih\\,480)" in args
+    assert args[args.index("-movflags") + 1] == "+faststart"
+
+
+def test_remux_args_copy_streams_without_reencoding() -> None:
+    args = remux_args(Path("/in.mov"), Path("/out.mp4"))
+    assert args[0] == "ffmpeg"
+    assert args[-1] == "/out.mp4"
+    assert args[args.index("-i") + 1] == "/in.mov"
+    assert args[args.index("-c") + 1] == "copy"
+    assert "libx264" not in args
     assert args[args.index("-movflags") + 1] == "+faststart"
 
 

@@ -39,6 +39,7 @@ from app.schemas.video import (
 from app.services.folders import build_folder_breadcrumb_entries
 from app.services.pipeline import FIRST_STAGE
 from app.storage.base import Storage
+from app.worker.media import audio_key
 
 router = APIRouter(tags=["videos"])
 
@@ -117,6 +118,7 @@ def upload_video(
         project_id=folder.project_id,
         name=Path(filename).stem or "Untitled",
         original_filename=filename,
+        original_size=file.size,
         created_by=user.id,
         updated_by=user.id,
     )
@@ -218,13 +220,10 @@ def check_duplicate_video(
     match too.
     """
     video_id = db.execute(
-        select(Video.id)
-        .join(VideoAsset, VideoAsset.video_id == Video.id)
-        .where(
+        select(Video.id).where(
             Video.folder_id == folder.id,
             Video.original_filename == filename,
-            VideoAsset.type == AssetType.ORIGINAL,
-            VideoAsset.size == size,
+            Video.original_size == size,
         )
     ).scalar_one_or_none()
     return DuplicateCheckRead(is_duplicate=video_id is not None, video_id=video_id)
@@ -343,6 +342,8 @@ def delete_video(
     keys = list(
         db.execute(select(VideoAsset.storage_path).where(VideoAsset.video_id == video.id)).scalars()
     )
+    # Untracked intermediate; present if the video is deleted mid-pipeline.
+    keys.append(audio_key(video.id))
     db.delete(video)
     db.commit()
     for key in keys:

@@ -125,6 +125,9 @@ def test_delete_video_cascades(
         files={"file": ("clip.mp4", b"x", "video/mp4")},
     ).json()
     vid = uuid.UUID(body["video_id"])
+    # Untracked intermediate left behind when a video is deleted mid-pipeline.
+    audio = tmp_path / "videos" / str(vid) / "audio.wav"
+    audio.write_bytes(b"RIFF")
 
     resp = auth_client.delete(f"/videos/{vid}")
     assert resp.status_code == 204
@@ -142,6 +145,7 @@ def test_delete_video_cascades(
     assert jobs == []
     # Stored original file was removed too.
     assert not (tmp_path / "videos" / str(vid) / "original.mp4").exists()
+    assert not audio.exists()
 
 
 def test_move_video_to_another_folder(auth_client: TestClient, tmp_path: Path) -> None:
@@ -245,6 +249,33 @@ def test_duplicate_check_matches_filename_and_size(auth_client: TestClient, tmp_
     )
 
     assert resp.status_code == 200
+    assert resp.json() == {"is_duplicate": True, "video_id": vid}
+
+
+def test_duplicate_check_survives_original_cleanup(
+    auth_client: TestClient, tmp_path: Path, db_session: Session
+) -> None:
+    # The cleanup_sources stage deletes the original asset row after
+    # processing; the upload size lives on the video so duplicates still match.
+    _use_tmp_storage(auth_client, tmp_path)
+    fid = _make_folder(auth_client)
+    vid = auth_client.post(
+        f"/folders/{fid}/videos",
+        files={"file": ("clip.mp4", b"twelve-bytes", "video/mp4")},
+    ).json()["video_id"]
+    original = db_session.execute(
+        select(VideoAsset).where(
+            VideoAsset.video_id == uuid.UUID(vid), VideoAsset.type == AssetType.ORIGINAL
+        )
+    ).scalar_one()
+    db_session.delete(original)
+    db_session.flush()
+
+    resp = auth_client.get(
+        f"/folders/{fid}/videos/duplicate-check",
+        params={"filename": "clip.mp4", "size": len(b"twelve-bytes")},
+    )
+
     assert resp.json() == {"is_duplicate": True, "video_id": vid}
 
 
