@@ -47,6 +47,14 @@ Example:
 
 ---
 
+## Compression
+
+JSON responses of 1 KB or more are gzip-compressed when the client sends
+`Accept-Encoding: gzip` (browsers always do). A full transcript is about
+2.5 MB of JSON at 10,000 words and about 0.34 MB compressed. Media and file
+responses (video streamed with HTTP Range requests, thumbnails, exports) are
+never compressed, so seeking keeps working.
+
 ## Authentication
 
 All protected endpoints require authentication.
