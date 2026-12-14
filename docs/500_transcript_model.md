@@ -605,6 +605,12 @@ Each transcript has its own:
 
 The relationship between translations and original tokens is not required for version 1.
 
+A translation is built segment by segment from the original's current text,
+so it has the same segments and speakers. User paragraph breaks
+(`starts_paragraph`) are copied too; a break on a segment that produces no
+translated words moves to the next segment. After that the two are
+independent — later edits or breaks in either one don't affect the other.
+
 ---
 
 # 14. Speaker Association

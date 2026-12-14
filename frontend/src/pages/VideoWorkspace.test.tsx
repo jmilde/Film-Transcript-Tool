@@ -430,6 +430,10 @@ describe('VideoWorkspace', () => {
     expect(await screen.findByText('Hola', { exact: false })).toBeInTheDocument()
     expect(screen.getByText('Original')).toBeInTheDocument()
     expect(screen.getByText('Translation (es)')).toBeInTheDocument()
+    // Both panes are editors: a translation is edited independently.
+    await waitFor(() =>
+      expect(document.querySelectorAll('[contenteditable="true"]')).toHaveLength(2),
+    )
     // The original pane is still there alongside the translation.
     expect(screen.getByText('Hello', { exact: false })).toBeInTheDocument()
 

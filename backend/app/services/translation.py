@@ -32,6 +32,8 @@ class SourceSegment:
     start_time: float
     end_time: float
     text: str
+    # A user paragraph break before this segment, mirrored into the translation.
+    starts_paragraph: bool = False
 
 
 def collect_source_segments(session: Session, transcript: Transcript) -> list[SourceSegment]:
@@ -68,8 +70,11 @@ def collect_source_segments(session: Session, transcript: Transcript) -> list[So
         tokens_by_segment.setdefault(token.segment_id, []).append(token)
 
     sources: list[SourceSegment] = []
+    # A break on a segment emptied by deletions moves to the next kept one.
+    pending_break = False
     for segment in segments:
         segment_tokens = tokens_by_segment.get(segment.id, [])
+        pending_break = pending_break or segment.starts_paragraph
         if not segment_tokens:
             continue
         text = " ".join(
@@ -82,8 +87,10 @@ def collect_source_segments(session: Session, transcript: Transcript) -> list[So
                 start_time=segment_tokens[0].start_time,
                 end_time=segment_tokens[-1].end_time,
                 text=text,
+                starts_paragraph=pending_break,
             )
         )
+        pending_break = False
     return sources
 
 
@@ -136,10 +143,12 @@ def create_translation_transcript(
     session.add(translation)
     session.flush()
 
+    pending_break = False
     for segment_index, (segment_source, translated_text) in enumerate(
         zip(sources, translated_texts, strict=True)
     ):
         words = translated_text.split()
+        pending_break = pending_break or segment_source.starts_paragraph
         if not words:
             continue
         segment = TranscriptSegment(
@@ -147,7 +156,10 @@ def create_translation_transcript(
             project_id=source.project_id,
             speaker_id=segment_source.speaker_id,
             position=Decimal(segment_index + 1),
+            # Paragraph breaks in the source carry over to the translation.
+            starts_paragraph=pending_break,
         )
+        pending_break = False
         session.add(segment)
         session.flush()
 

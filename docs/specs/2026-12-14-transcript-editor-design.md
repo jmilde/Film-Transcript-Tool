@@ -1,7 +1,7 @@
 # Transcript Editor (free typing) — Spike Results and Design
 
-**Status:** Shipped for original transcripts: the video page uses the editor
-(translations keep the read-only viewer). The synthetic performance trial page
+**Status:** Shipped: the video page uses the editor for the original
+transcript and for a side-by-side translation. The synthetic performance trial page
 `/dev/editor-spike` is still available in development.
 
 **Question:** Can the transcript be edited like a normal text document — click
@@ -174,8 +174,6 @@ Fixed since phase 2:
 Still open:
 
 - **Rebuilds** remain for cross-speaker joins and speaker changes (rare).
-- **Translations side by side** stay on the read-only viewer.
-
 Also added when switching the video page over: display-only timecodes at each
 paragraph start plus visual breaks inside long paragraphs (the viewer's
 ~30 s / sentence-end rule, not stored or editable); hovering a comment
@@ -197,7 +195,7 @@ the editor); a viewer's click seeks; ⌘/Ctrl+S saves immediately.
 
 ## 7. Recommendation
 
-Done: the editor replaced the read-only viewer for original transcripts.
-Next candidates: the editor for translations too (then the viewer can go),
-and local transforms for the remaining full rebuilds (cross-speaker joins,
-speaker changes).
+Done: the editor replaced the read-only viewer for original transcripts and
+translations (the viewer now only renders loading/empty states). Next
+candidates: local transforms for the remaining full rebuilds (cross-speaker
+joins, speaker changes), and retiring the viewer's editing code.

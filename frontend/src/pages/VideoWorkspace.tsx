@@ -24,6 +24,8 @@ import { ReturnToOrigin } from '../features/navigation/ReturnToOrigin'
 import { Card } from '../components/ui/Card'
 import { X as CloseIcon } from 'lucide-react'
 import type { PendingSearchNav } from '../features/search/types'
+import type { Transcript } from '../api/hooks/useTranscripts'
+import type { Comment } from '../api/hooks/useComments'
 
 export function VideoWorkspace() {
   const { videoId } = useParams<{ videoId: string }>()
@@ -93,8 +95,11 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   // Optional right pane: a translation, chosen via TranslationControl (docs
   // §11 dual transcript view). Cleared if the video changes underneath it.
   const [secondTranscriptId, setSecondTranscriptId] = useState<string | null>(null)
-  const { data: secondTranscript, isLoading: secondTranscriptLoading } =
-    useTranscript(secondTranscriptId)
+  const {
+    data: secondTranscript,
+    isLoading: secondTranscriptLoading,
+    refetch: refetchSecondTranscript,
+  } = useTranscript(secondTranscriptId)
   const { data: secondComments } = useComments(secondTranscriptId)
 
   function seek(seconds: number) {
@@ -160,16 +165,23 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     }
   }, [pendingSearch, comments, setSelectionRange])
 
-  // The original transcript is edited in place (free typing over the
-  // structured model); the read-only viewer covers its loading/empty states
-  // and translations.
-  const originalTranscriptPane =
-    transcript && transcript.segments.length > 0 ? (
+  // Transcripts — the original and a side-by-side translation alike — are
+  // edited in place (free typing over the structured model); the read-only
+  // viewer covers the loading/empty states. Each transcript is independent:
+  // editing a translation never touches the original.
+  function transcriptPane(pane: {
+    transcript: Transcript | undefined
+    comments: Comment[] | undefined
+    isLoading: boolean
+    refetch: () => Promise<{ data?: Transcript }>
+  }) {
+    const t = pane.transcript
+    return t && t.segments.length > 0 ? (
       <TranscriptEditor
-        key={transcript.id}
-        transcript={transcript}
+        key={t.id}
+        transcript={t}
         speakers={speakers}
-        comments={comments}
+        comments={pane.comments}
         canEdit={canEdit}
         currentTime={currentTime}
         videoId={videoId}
@@ -177,15 +189,15 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
         onPlayFrom={playFrom}
         onPlaySelection={playSelection}
         replaceRange={postReplaceRange}
-        reloadTranscript={async () => (await refetchTranscript()).data}
-        onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', transcriptId] })}
+        reloadTranscript={async () => (await pane.refetch()).data}
+        onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', t.id] })}
       />
     ) : (
       <TranscriptViewer
-        transcript={transcript}
+        transcript={t}
         speakers={speakers}
-        comments={comments}
-        isLoading={transcriptLoading}
+        comments={pane.comments}
+        isLoading={pane.isLoading}
         onSeekToken={seek}
         onPlaySelection={playSelection}
         onPlayFrom={playFrom}
@@ -193,6 +205,13 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
         videoId={videoId}
       />
     )
+  }
+  const originalTranscriptPane = transcriptPane({
+    transcript,
+    comments,
+    isLoading: transcriptLoading,
+    refetch: refetchTranscript,
+  })
 
   const src = media ? proxyUrl(videoId, media.token) : undefined
 
@@ -261,17 +280,12 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
                   </button>
                 </div>
                 <div className="min-h-0 flex-1">
-                  <TranscriptViewer
-                    transcript={secondTranscript}
-                    speakers={speakers}
-                    comments={secondComments}
-                    isLoading={secondTranscriptLoading}
-                    onSeekToken={seek}
-                    onPlaySelection={playSelection}
-                    onPlayFrom={playFrom}
-                    canEdit={canEdit}
-                    videoId={videoId}
-                  />
+                  {transcriptPane({
+                    transcript: secondTranscript,
+                    comments: secondComments,
+                    isLoading: secondTranscriptLoading,
+                    refetch: refetchSecondTranscript,
+                  })}
                 </div>
               </Panel>
             </Group>
