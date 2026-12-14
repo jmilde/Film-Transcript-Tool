@@ -29,6 +29,7 @@ import {
   type TranscriptRow as RowData,
 } from './transcriptRows'
 import { TranscriptRow } from './TranscriptRow'
+import { speakerLabel } from './speakerLabel'
 import { SpeakerBar } from './SpeakerBar'
 import { formatTime } from '../player/format'
 import { SelectionToolbar } from '../toolbar/SelectionToolbar'
@@ -41,12 +42,19 @@ import {
   FileText as DocumentIcon,
   Pencil as EditIcon,
   Highlighter as HighlighterIcon,
+  Pilcrow as ParagraphIcon,
   Play as PlayIcon,
   Search as SearchIcon,
+  UserRound as SpeakerIcon,
 } from 'lucide-react'
 import type { ToolbarAction } from '../toolbar/SelectionToolbar'
 import type { Speaker } from '../../api/hooks/useSpeakers'
-import { useReassignSegmentSpeaker } from '../../api/hooks/useTranscripts'
+import {
+  useInsertParagraphBreak,
+  useReassignRangeSpeaker,
+  useReassignSegmentSpeaker,
+  useRemoveParagraphBreak,
+} from '../../api/hooks/useTranscripts'
 import type { Token, Transcript } from '../../api/hooks/useTranscripts'
 import type { Comment } from '../../api/hooks/useComments'
 
@@ -142,12 +150,18 @@ export function TranscriptViewer({
   const splitToken = useSplitToken(transcriptId)
   const highlightTokens = useHighlightTokens(transcriptId)
   const reassignSegmentSpeaker = useReassignSegmentSpeaker(transcriptId)
+  const insertParagraphBreak = useInsertParagraphBreak(transcriptId)
+  const removeParagraphBreak = useRemoveParagraphBreak(transcriptId)
+  const reassignRangeSpeaker = useReassignRangeSpeaker(transcript)
   const createComment = useCreateComment(transcriptId)
 
   const [editingTokenId, setEditingTokenId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState('')
   const [mergeDraft, setMergeDraft] = useState<string | null>(null)
   const [commentDraft, setCommentDraft] = useState<string | null>(null)
+  // The selection (`lo-hi`) the "Change speaker" picker was opened for, so it
+  // closes by itself as soon as the selection changes.
+  const [speakerPickFor, setSpeakerPickFor] = useState<string | null>(null)
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -156,7 +170,7 @@ export function TranscriptViewer({
   const speakerNames = useMemo(() => {
     const map = new Map<string, string>()
     for (const speaker of speakers ?? []) {
-      map.set(speaker.id, speaker.name ?? 'Unknown speaker')
+      map.set(speaker.id, speakerLabel(speaker))
     }
     return map
   }, [speakers])
@@ -198,9 +212,14 @@ export function TranscriptViewer({
     return groups
   }, [transcript])
 
+  const paragraphStarts = useMemo(
+    () => new Set(transcript?.segments.filter((s) => s.starts_paragraph).map((s) => s.id) ?? []),
+    [transcript],
+  )
+
   const { rows, tokenRowIndex } = useMemo(
-    () => buildTranscriptRows(speakerGroups, tokenIndex),
-    [speakerGroups, tokenIndex],
+    () => buildTranscriptRows(speakerGroups, tokenIndex, paragraphStarts),
+    [speakerGroups, tokenIndex, paragraphStarts],
   )
 
   const selectionIndexRange = useMemo(() => {
@@ -229,6 +248,29 @@ export function TranscriptViewer({
       endTime: selectedTokens[selectedTokens.length - 1].end_time,
     }
   }, [selectedTokens])
+
+  const selectionKey = selectionIndexRange
+    ? `${selectionIndexRange.lo}-${selectionIndexRange.hi}`
+    : null
+  const speakerPickOpen = speakerPickFor !== null && speakerPickFor === selectionKey
+
+  // "New paragraph here" is offered unless the selection's first token already
+  // begins a displayed paragraph (any kind: speaker change, user break, or
+  // automatic chunk).
+  const selectionStartSegment = useMemo(() => {
+    const first = selectedTokens[0]
+    if (!transcript || !first) return null
+    return transcript.segments.find((s) => s.id === first.segment_id) ?? null
+  }, [transcript, selectedTokens])
+  const firstSelectedRow =
+    selectedTokens[0] !== undefined
+      ? rows[tokenRowIndex.get(selectedTokens[0].id) ?? -1]
+      : undefined
+  const canBreakParagraph =
+    canEdit &&
+    selectionStartSegment !== null &&
+    firstSelectedRow?.kind === 'chunk' &&
+    firstSelectedRow.tokens[0].id !== selectedTokens[0]?.id
 
   const canMerge =
     canEdit &&
@@ -463,7 +505,7 @@ export function TranscriptViewer({
     if (!popupAnchor) return
     const width = popupRef.current?.getBoundingClientRect().width
     if (width) setPopupWidth(width)
-  }, [popupAnchor, mergeDraft, commentDraft])
+  }, [popupAnchor, mergeDraft, commentDraft, speakerPickOpen])
 
   const popupPos = popupAnchor
     ? {
@@ -567,7 +609,13 @@ export function TranscriptViewer({
 
   const backspaceDeleteRef = useRef<() => boolean>(() => false)
   backspaceDeleteRef.current = () => {
-    if (!canEdit || editingTokenId !== null || mergeDraft !== null || commentDraft !== null) {
+    if (
+      !canEdit ||
+      editingTokenId !== null ||
+      mergeDraft !== null ||
+      commentDraft !== null ||
+      speakerPickOpen
+    ) {
       return false
     }
     if (selectedTokens.length === 0) return false
@@ -631,6 +679,11 @@ export function TranscriptViewer({
       onReassignSpeakerRef.current(segmentIds, speakerId),
     [],
   )
+  const onRemoveParagraphBreakRef = useRef<(segmentId: string) => void>(() => {})
+  const onRemoveParagraphBreak = useCallback(
+    (segmentId: string) => onRemoveParagraphBreakRef.current(segmentId),
+    [],
+  )
 
   if (isLoading) {
     return <TranscriptSkeleton />
@@ -688,6 +741,30 @@ export function TranscriptViewer({
 
   onReassignSpeakerRef.current = (segmentIds, speakerId) => {
     reassignSegmentSpeaker.mutate({ segmentIds, speakerId })
+  }
+
+  onRemoveParagraphBreakRef.current = (segmentId) => {
+    removeParagraphBreak.mutate(segmentId)
+  }
+
+  function breakParagraph() {
+    const first = selectedTokens[0]
+    if (!selectionStartSegment || !first) return
+    insertParagraphBreak.mutate({
+      segmentId: selectionStartSegment.id,
+      tokenId: first.id,
+      startsSegment: selectionStartSegment.tokens[0]?.id === first.id,
+    })
+    clearSelection()
+  }
+
+  function assignSelectionSpeaker(speakerId: string | null) {
+    const first = selectedTokens[0]
+    const last = selectedTokens[selectedTokens.length - 1]
+    if (!first || !last) return
+    reassignRangeSpeaker.mutate({ startTokenId: first.id, endTokenId: last.id, speakerId })
+    setSpeakerPickFor(null)
+    clearSelection()
   }
 
   function beginEdit(token: Token) {
@@ -816,6 +893,22 @@ export function TranscriptViewer({
         label: 'Edit',
         onClick: () => setMergeDraft(selectionInfo.text),
       })
+      if (canBreakParagraph) {
+        toolbarActions.push({
+          id: 'new-paragraph',
+          icon: ParagraphIcon,
+          label: 'New paragraph here',
+          onClick: breakParagraph,
+        })
+      }
+      if (speakers && speakers.length > 0) {
+        toolbarActions.push({
+          id: 'change-speaker',
+          icon: SpeakerIcon,
+          label: 'Change speaker…',
+          onClick: () => setSpeakerPickFor(selectionKey),
+        })
+      }
       toolbarActions.push({
         id: 'comment',
         icon: CommentIcon,
@@ -936,6 +1029,38 @@ export function TranscriptViewer({
                   onCancel: () => setMergeDraft(null),
                 }}
               />
+            ) : speakerPickOpen ? (
+              <div
+                role="group"
+                aria-label="Choose speaker"
+                className="flex flex-wrap items-center gap-2 border-b border-brand-subtle bg-brand-subtle px-4 py-2 text-small text-text-muted"
+              >
+                <span>Speaker:</span>
+                {(speakers ?? []).map((speaker) => (
+                  <button
+                    key={speaker.id}
+                    type="button"
+                    onClick={() => assignSelectionSpeaker(speaker.id)}
+                    className="rounded-lg border border-border bg-surface px-2 py-1 text-text hover:bg-surface-raised"
+                  >
+                    {speakerLabel(speaker)}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => assignSelectionSpeaker(null)}
+                  className="rounded-lg border border-border bg-surface px-2 py-1 text-text hover:bg-surface-raised"
+                >
+                  Unknown speaker
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpeakerPickFor(null)}
+                  className="rounded-lg px-2 py-1 text-text-muted hover:bg-surface-raised"
+                >
+                  Cancel
+                </button>
+              </div>
             ) : commentDraft !== null ? (
               <SelectionToolbar
                 mode="draft"
@@ -1002,6 +1127,7 @@ export function TranscriptViewer({
                   speakers={speakers}
                   speakerNames={speakerNames}
                   onReassignSpeaker={onReassignSpeaker}
+                  onRemoveParagraphBreak={onRemoveParagraphBreak}
                   selectedStart={hasSelection ? (selectionClip?.start ?? null) : null}
                   selectedEnd={hasSelection ? (selectionClip?.end ?? null) : null}
                   activeTokenId={virtualRow.index === activeRowIndex ? activeTokenId : null}

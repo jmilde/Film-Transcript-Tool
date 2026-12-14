@@ -66,17 +66,37 @@ Each transcript is edited independently.
 
 # 4. Segment
 
-A segment represents a readable block of speech.
+A segment represents a block of speech by one speaker.
+
+Initially one segment is one provider utterance. Deepgram splits utterances at
+short pauses (well under a second), so segments are phrase-sized — often only
+a few words — and are not paragraphs.
 
 Segments are primarily used for:
 
-- display
-- speaker grouping
-- export formatting
+- speaker attribution
+- export formatting (one SRT subtitle block per segment)
+- paragraph breaks (below)
 
-Segments are not the smallest editable unit.
+Segments are not the smallest editable unit — text is only ever edited on
+tokens. Users can change a segment's *structure*, though (§8.6, §8.7).
 
 A segment contains multiple tokens.
+
+## Paragraphs
+
+A paragraph is a display unit, not stored as its own row. In the transcript
+viewer a new paragraph starts:
+
+- at a speaker change
+- at a segment whose `starts_paragraph` flag is set — a user-inserted break
+- where the viewer's automatic time-based chunking breaks a long run
+
+Inserting a paragraph break before a word sets `starts_paragraph` on the
+segment that starts with that word, splitting a segment there first (§8.6)
+if the word is in the middle of one. Removing a user-inserted break clears the
+flag; the segments themselves stay as they are. Automatic breaks cannot be
+removed.
 
 Example:
 
@@ -201,7 +221,7 @@ there
 
 # 8. Editing Rules
 
-Editing follows four main operations.
+Text editing follows four token operations (§8.1–8.4); a transcript's paragraph structure is edited by splitting and merging segments (§8.6, §8.7).
 
 ---
 
@@ -404,6 +424,46 @@ duration of the write, so two overlapping requests against the same token
 (e.g. a double-click firing twice) serialize rather than corrupt it, but
 neither is rejected — whichever commits last simply wins, and
 `updated_by`/`updated_at` reflect that final write.
+
+---
+
+# 8.6 Split Segment
+
+Used to insert a paragraph break in the middle of a segment (the new segment
+gets `starts_paragraph`), or to change the speaker part-way through a segment
+(split, then reassign the speaker of the new segment).
+
+The user picks the token that starts the new segment. That token and every
+token after it (soft-deleted ones included) move to a new segment placed
+directly after the original. The new segment inherits the speaker, and
+starts a paragraph only if the split was made for a paragraph break.
+
+Both sides MUST keep at least one non-deleted token.
+
+No token is created, deleted, or changes id — only its segment changes — so
+comments and document clip blocks, which anchor by token id, are unaffected,
+and transcript order (§9) stays the same.
+
+---
+
+# 8.7 Merge Segments
+
+Used to tidy segment structure. Removing a paragraph break does not merge
+segments (it clears `starts_paragraph`), so subtitle blocks stay intact.
+
+Only two adjacent segments of the same transcript can be merged. The second
+segment's tokens are appended to the first, keeping their order, and the
+now-empty second segment is removed. The merged segment keeps the first
+segment's id, speaker and `starts_paragraph` flag.
+
+As with a split, tokens keep their ids, so anchors are unaffected.
+
+Segments hold no user-authored text, so a removed segment is not kept for
+history (unlike deleted tokens), and segment rows record only
+`created_at`/`updated_at`, not `created_by`/`updated_by`.
+
+Search embeddings are stored per segment; they are rebuilt automatically
+shortly after a split or merge, like after any other edit.
 
 ---
 

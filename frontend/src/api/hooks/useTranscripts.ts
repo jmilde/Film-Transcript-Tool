@@ -57,3 +57,103 @@ export function useReassignSegmentSpeaker(transcriptId: string) {
     onSuccess: () => void client.invalidateQueries({ queryKey: ['transcript', transcriptId] }),
   })
 }
+
+async function splitSegment(segmentId: string, tokenId: string, startsParagraph = false) {
+  return unwrap(
+    await api.POST('/segments/{segment_id}/split', {
+      params: { path: { segment_id: segmentId } },
+      body: { token_id: tokenId, starts_paragraph: startsParagraph },
+    }),
+  )
+}
+
+async function setParagraphBreak(segmentId: string, startsParagraph: boolean) {
+  return unwrap(
+    await api.PATCH('/segments/{segment_id}', {
+      params: { path: { segment_id: segmentId } },
+      body: { starts_paragraph: startsParagraph },
+    }),
+  )
+}
+
+/**
+ * Insert a paragraph break before `tokenId` (docs/500 §4): flags its segment
+ * when the token already starts one, otherwise splits the segment there with
+ * the new half flagged. Token ids are unchanged either way, so comments and
+ * clips anchored to them are unaffected.
+ */
+export function useInsertParagraphBreak(transcriptId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: { segmentId: string; tokenId: string; startsSegment: boolean }) => {
+      if (input.startsSegment) await setParagraphBreak(input.segmentId, true)
+      else await splitSegment(input.segmentId, input.tokenId, true)
+    },
+    onSettled: () => void client.invalidateQueries({ queryKey: ['transcript', transcriptId] }),
+  })
+}
+
+/** Remove a user-inserted paragraph break (clears the segment's
+ * `starts_paragraph`; the segments themselves stay as they are). */
+export function useRemoveParagraphBreak(transcriptId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (segmentId: string) => setParagraphBreak(segmentId, false),
+    onSettled: () => void client.invalidateQueries({ queryKey: ['transcript', transcriptId] }),
+  })
+}
+
+/**
+ * Credit a token range to `speakerId`, even part-way through segments: split
+ * off the range's edges where they fall inside a segment, then reassign every
+ * segment the range now covers. Sequential requests (each split depends on the
+ * previous one's result) — not atomic, but every step leaves a valid
+ * transcript, and the query is refetched either way.
+ */
+export function useReassignRangeSpeaker(transcript: Transcript | undefined) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: {
+      startTokenId: string
+      endTokenId: string
+      speakerId: string | null
+    }) => {
+      if (!transcript) return
+      const segments = transcript.segments
+      const indexOf = (tokenId: string) =>
+        segments.findIndex((s) => s.tokens.some((t) => t.id === tokenId))
+      const si = indexOf(input.startTokenId)
+      const ei = indexOf(input.endTokenId)
+      if (si === -1 || ei === -1) return
+
+      let startSegmentId = segments[si].id
+      if (segments[si].tokens[0].id !== input.startTokenId) {
+        const [, tail] = await splitSegment(startSegmentId, input.startTokenId)
+        startSegmentId = tail.id
+      }
+      // When the range sits in one segment, its end now lives in the tail.
+      const endSegmentId = si === ei ? startSegmentId : segments[ei].id
+      const endTokens = segments[ei].tokens
+      const endAt = endTokens.findIndex((t) => t.id === input.endTokenId)
+      if (endAt < endTokens.length - 1) {
+        await splitSegment(endSegmentId, endTokens[endAt + 1].id)
+      }
+
+      const covered = [
+        startSegmentId,
+        ...segments.slice(si + 1, ei).map((s) => s.id),
+        ...(ei > si ? [endSegmentId] : []),
+      ]
+      for (const segmentId of covered) {
+        unwrap(
+          await api.PATCH('/segments/{segment_id}', {
+            params: { path: { segment_id: segmentId } },
+            body: { speaker_id: input.speakerId },
+          }),
+        )
+      }
+    },
+    onSettled: () =>
+      transcript && void client.invalidateQueries({ queryKey: ['transcript', transcript.id] }),
+  })
+}

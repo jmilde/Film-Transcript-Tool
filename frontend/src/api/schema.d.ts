@@ -412,12 +412,56 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Update Segment Speaker
-         * @description Reassign which speaker is credited for a segment — distinct from
-         *     renaming a speaker (``PATCH /speakers/{id}``), which changes that
-         *     speaker's display name everywhere they're credited instead.
+         * Update Segment
+         * @description Change a segment's speaker and/or paragraph break; omitted fields stay.
+         *
+         *     Reassigning the speaker is distinct from renaming a speaker
+         *     (``PATCH /speakers/{id}``), which changes that speaker's display name
+         *     everywhere they're credited instead. Neither field touches token text, so
+         *     no re-embed is needed.
          */
-        patch: operations["update_segment_speaker_segments__segment_id__patch"];
+        patch: operations["update_segment_segments__segment_id__patch"];
+        trace?: never;
+    };
+    "/segments/{segment_id}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Split Segment Route
+         * @description Start a new segment (same speaker) at ``token_id``: a paragraph break,
+         *     or the first step of a mid-segment speaker change. Returns both halves.
+         */
+        post: operations["split_segment_route_segments__segment_id__split_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/segments/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge Segments Route
+         * @description Join two adjacent segments, keeping the first one's id and speaker.
+         */
+        post: operations["merge_segments_route_segments_merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/videos/{video_id}/speakers": {
@@ -1474,6 +1518,11 @@ export interface components {
             /** Hit Count */
             hit_count: number;
         };
+        /** SegmentMergeRequest */
+        SegmentMergeRequest: {
+            /** Segment Ids */
+            segment_ids: string[];
+        };
         /** SegmentRead */
         SegmentRead: {
             /**
@@ -1483,13 +1532,23 @@ export interface components {
             id: string;
             /** Speaker Id */
             speaker_id: string | null;
+            /** Starts Paragraph */
+            starts_paragraph: boolean;
             /** Tokens */
             tokens: components["schemas"]["TokenRead"][];
         };
-        /** SegmentSpeakerUpdate */
-        SegmentSpeakerUpdate: {
-            /** Speaker Id */
-            speaker_id: string | null;
+        /** SegmentSplitRequest */
+        SegmentSplitRequest: {
+            /**
+             * Token Id
+             * Format: uuid
+             */
+            token_id: string;
+            /**
+             * Starts Paragraph
+             * @default false
+             */
+            starts_paragraph: boolean;
         };
         /** SegmentSummary */
         SegmentSummary: {
@@ -1500,6 +1559,18 @@ export interface components {
             id: string;
             /** Speaker Id */
             speaker_id: string | null;
+            /** Starts Paragraph */
+            starts_paragraph: boolean;
+        };
+        /**
+         * SegmentUpdate
+         * @description Partial update: only the fields present in the body are changed.
+         */
+        SegmentUpdate: {
+            /** Speaker Id */
+            speaker_id?: string | null;
+            /** Starts Paragraph */
+            starts_paragraph?: boolean | null;
         };
         /** SpeakerRead */
         SpeakerRead: {
@@ -2628,7 +2699,7 @@ export interface operations {
             };
         };
     };
-    update_segment_speaker_segments__segment_id__patch: {
+    update_segment_segments__segment_id__patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -2639,7 +2710,75 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SegmentSpeakerUpdate"];
+                "application/json": components["schemas"]["SegmentUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    split_segment_route_segments__segment_id__split_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                segment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SegmentSplitRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SegmentSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    merge_segments_route_segments_merge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SegmentMergeRequest"];
             };
         };
         responses: {

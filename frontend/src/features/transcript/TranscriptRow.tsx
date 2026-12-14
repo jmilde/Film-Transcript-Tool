@@ -1,9 +1,11 @@
 import { memo } from 'react'
+import { CornerLeftUp } from 'lucide-react'
 import { Select } from '../../components/ui/Select'
 import { formatTime } from '../player/format'
 import type { Speaker } from '../../api/hooks/useSpeakers'
 import type { Token } from '../../api/hooks/useTranscripts'
 import type { TranscriptRow as RowData } from './transcriptRows'
+import { speakerLabel } from './speakerLabel'
 
 const SPEAKER_UNATTRIBUTED = '__unattributed__'
 
@@ -39,6 +41,8 @@ interface TranscriptRowProps {
   onTokenMouseDown: (token: Token) => void
   onTokenMouseEnter: (token: Token) => void
   onTokenDoubleClick: (token: Token) => void
+  /** Removes a user-inserted paragraph break (see `paragraphSegmentId`). */
+  onRemoveParagraphBreak: (segmentId: string) => void
 }
 
 export const TranscriptRow = memo(function TranscriptRow({
@@ -61,6 +65,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   onTokenMouseDown,
   onTokenMouseEnter,
   onTokenDoubleClick,
+  onRemoveParagraphBreak,
 }: TranscriptRowProps) {
   if (row.kind === 'header') {
     return (
@@ -76,7 +81,7 @@ export const TranscriptRow = memo(function TranscriptRow({
             }
             options={[
               { value: SPEAKER_UNATTRIBUTED, label: 'Unknown speaker' },
-              ...speakers.map((s) => ({ value: s.id, label: s.name ?? 'Unnamed speaker' })),
+              ...speakers.map((s) => ({ value: s.id, label: speakerLabel(s) })),
             ]}
             className="h-auto min-w-0 border-none bg-transparent p-0 text-small font-semibold text-text-muted hover:text-text"
           />
@@ -90,9 +95,20 @@ export const TranscriptRow = memo(function TranscriptRow({
   }
 
   return (
-    <div className={row.isLastOfGroup ? 'pb-0' : 'pb-2'}>
-      <div className="mb-0.5 font-mono text-small text-text-muted">
+    <div className={`group/row ${row.isLastOfGroup ? 'pb-0' : 'pb-2'}`}>
+      <div className="mb-0.5 flex items-center gap-1 font-mono text-small text-text-muted">
         {formatTime(row.tokens[0].start_time)}
+        {canEdit && row.paragraphSegmentId && (
+          <button
+            type="button"
+            aria-label="Join with previous paragraph"
+            title="Join with previous paragraph"
+            onClick={() => row.paragraphSegmentId && onRemoveParagraphBreak(row.paragraphSegmentId)}
+            className="rounded p-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-glass hover:text-text focus-visible:opacity-100"
+          >
+            <CornerLeftUp className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
       <p className="leading-relaxed text-text">
         {row.tokens.map((token, i) => {

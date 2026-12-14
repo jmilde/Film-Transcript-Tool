@@ -450,22 +450,101 @@ Response:
 
 ---
 
-## Reassign Segment Speaker
+## Update Segment
 
 ```
 PATCH /segments/{segment_id}
 ```
 
-Changes which speaker is credited for a segment — distinct from renaming a
-speaker (`PATCH /speakers/{speaker_id}`, §8), which changes that speaker's
-display name everywhere they're credited instead. `speaker_id` may be `null`
-to clear attribution; a non-null id MUST belong to the segment's own video.
+Partial update: only the fields present in the body change.
+
+- `speaker_id` changes which speaker is credited for a segment — distinct from
+  renaming a speaker (`PATCH /speakers/{speaker_id}`, §8), which changes that
+  speaker's display name everywhere they're credited instead. It may be `null`
+  to clear attribution; a non-null id MUST belong to the segment's own video.
+- `starts_paragraph` inserts (`true`) or removes (`false`) a paragraph break
+  before this segment (`docs/500_transcript_model.md` §4).
 
 Request:
 
 ```json
 {
-	"speaker_id": "uuid-or-null"
+	"speaker_id": "uuid-or-null",
+	"starts_paragraph": true
+}
+```
+
+Response:
+
+```json
+{
+	"id": "uuid",
+	"speaker_id": "uuid-or-null",
+	"starts_paragraph": true
+}
+```
+
+---
+
+## Split Segment
+
+```
+POST /segments/{segment_id}/split
+```
+
+Starts a new segment at `token_id` (`docs/500_transcript_model.md` §8.6): that
+token and everything after it move to a new segment directly after this one,
+with the same speaker. `starts_paragraph` (default `false`) makes the new
+segment start a paragraph. Token ids are unchanged. Returns both halves,
+original first. `400 SEGMENT_SPLIT_INVALID` if the token isn't in this segment or
+either side would be left without visible text.
+
+Request:
+
+```json
+{
+	"token_id": "uuid",
+	"starts_paragraph": true
+}
+```
+
+Response:
+
+```json
+[
+	{ "id": "uuid", "speaker_id": "uuid-or-null", "starts_paragraph": false },
+	{ "id": "uuid", "speaker_id": "uuid-or-null", "starts_paragraph": true }
+]
+```
+
+---
+
+## Merge Segments
+
+```
+POST /segments/merge
+```
+
+Joins two adjacent segments of one transcript, in transcript order
+(`docs/500_transcript_model.md` §8.7). The result keeps the first segment's id
+and speaker; the second is removed. `400 SEGMENT_MERGE_INVALID` if they aren't
+adjacent, are reversed, or belong to different transcripts.
+
+Request:
+
+```json
+{
+	"segment_ids": ["first-uuid", "second-uuid"]
+}
+```
+
+Response:
+
+```json
+{
+	"id": "first-uuid",
+	"speaker_id": "uuid-or-null",
+	"starts_paragraph": false
 }
 ```
 

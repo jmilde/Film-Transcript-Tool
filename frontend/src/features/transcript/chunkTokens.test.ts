@@ -51,4 +51,18 @@ describe('chunkTokens', () => {
     ]
     expect(chunkTokens(tokens)).toEqual([[tokens[0]], [tokens[1]]])
   })
+
+  it('flows across plain segment boundaries (provider utterances)', () => {
+    const tokens = [token('a', 0, 1, 'Hi'), { ...token('b', 1, 2, 'there'), segment_id: 's2' }]
+    expect(chunkTokens(tokens)).toEqual([tokens])
+  })
+
+  it('starts a new chunk at a segment flagged as a paragraph start, however short', () => {
+    const tokens = [
+      token('a', 0, 1, 'Hi'),
+      { ...token('b', 1, 2, 'there'), segment_id: 's2' },
+      { ...token('c', 2, 3, 'again'), segment_id: 's2' },
+    ]
+    expect(chunkTokens(tokens, new Set(['s2']))).toEqual([[tokens[0]], [tokens[1], tokens[2]]])
+  })
 })
