@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useVideo } from '../api/hooks/useVideos'
 import { useProject } from '../api/hooks/useProjects'
@@ -14,6 +15,9 @@ import { useSearchOverlayStore } from '../store/searchOverlay'
 import { VideoPlayer } from '../features/player/VideoPlayer'
 import { Waveform } from '../features/player/Waveform'
 import { TranscriptViewer } from '../features/transcript/TranscriptViewer'
+import { TranscriptEditor } from '../features/transcriptEditor/TranscriptEditor'
+import { speakerLabel } from '../features/transcript/speakerLabel'
+import { postReplaceRange } from '../api/hooks/useTokens'
 import { CommentsPanel } from '../features/comments/CommentsPanel'
 import { TranslationControl } from '../features/translation/TranslationControl'
 import { ExportControl } from '../features/export/ExportControl'
@@ -80,6 +84,15 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   // without the list check, that window showed "No transcript available yet."
   const transcriptLoading = transcriptsLoading || (transcriptId !== null && transcriptDetailLoading)
   const { data: comments, isLoading: commentsLoading } = useComments(transcriptId)
+
+  // DEV-ONLY: `?editor=spike` swaps in the free-typing transcript editor spike.
+  const [searchParams] = useSearchParams()
+  const editorSpike = import.meta.env.DEV && searchParams.get('editor') === 'spike'
+  const queryClient = useQueryClient()
+  const speakerNames = useMemo(
+    () => new Map((speakers ?? []).map((s) => [s.id, speakerLabel(s)])),
+    [speakers],
+  )
 
   // Optional right pane: a translation, chosen via TranslationControl (docs
   // §11 dual transcript view). Cleared if the video changes underneath it.
@@ -244,6 +257,18 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
                 </div>
               </Panel>
             </Group>
+          ) : editorSpike && transcript ? (
+            <TranscriptEditor
+              transcript={transcript}
+              speakerNames={speakerNames}
+              canEdit={canEdit}
+              currentTime={currentTime}
+              onPlayFrom={playFrom}
+              replaceRange={postReplaceRange}
+              onSaved={() =>
+                void queryClient.invalidateQueries({ queryKey: ['comments', transcriptId] })
+              }
+            />
           ) : (
             <TranscriptViewer
               transcript={transcript}

@@ -7,12 +7,15 @@ import { ProjectView } from '../pages/ProjectView'
 import { ChatPage } from '../pages/ChatPage'
 import { VideoWorkspace } from '../pages/VideoWorkspace'
 import { DocumentPage } from '../pages/DocumentPage'
+import { EditorSpike } from '../pages/EditorSpike'
 
 export const router = createBrowserRouter([
   { path: '/signin', element: <SignIn /> },
   {
     element: <RequireAuth />,
     children: [
+      // DEV-ONLY: transcript editor spike performance trial (see EditorSpike).
+      ...(import.meta.env.DEV ? [{ path: 'dev/editor-spike', element: <EditorSpike /> }] : []),
       {
         element: <AppShell />,
         children: [
