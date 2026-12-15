@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { api, unwrap } from '../client'
 import type { components } from '../schema'
 
@@ -34,30 +34,6 @@ export function useTranscript(transcriptId: string | null) {
   })
 }
 
-/** Reassign which speaker is credited for one or more segments
- * (`PATCH /segments/{id}`) — distinct from renaming a speaker
- * (`useUpdateSpeaker`), which changes that speaker's name everywhere they're
- * credited instead. Accepts several segment ids since the transcript view
- * groups consecutive same-speaker segments under one header; reassigning
- * that header's speaker reassigns every segment it visually spans. */
-export function useReassignSegmentSpeaker(transcriptId: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: async (input: { segmentIds: string[]; speakerId: string | null }) =>
-      Promise.all(
-        input.segmentIds.map(async (segmentId) =>
-          unwrap(
-            await api.PATCH('/segments/{segment_id}', {
-              params: { path: { segment_id: segmentId } },
-              body: { speaker_id: input.speakerId },
-            }),
-          ),
-        ),
-      ),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ['transcript', transcriptId] }),
-  })
-}
-
 export async function splitSegment(segmentId: string, tokenId: string, startsParagraph = false) {
   return unwrap(
     await api.POST('/segments/{segment_id}/split', {
@@ -74,33 +50,6 @@ export async function setParagraphBreak(segmentId: string, startsParagraph: bool
       body: { starts_paragraph: startsParagraph },
     }),
   )
-}
-
-/**
- * Insert a paragraph break before `tokenId` (docs/500 §4): flags its segment
- * when the token already starts one, otherwise splits the segment there with
- * the new half flagged. Token ids are unchanged either way, so comments and
- * clips anchored to them are unaffected.
- */
-export function useInsertParagraphBreak(transcriptId: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: async (input: { segmentId: string; tokenId: string; startsSegment: boolean }) => {
-      if (input.startsSegment) await setParagraphBreak(input.segmentId, true)
-      else await splitSegment(input.segmentId, input.tokenId, true)
-    },
-    onSettled: () => void client.invalidateQueries({ queryKey: ['transcript', transcriptId] }),
-  })
-}
-
-/** Remove a user-inserted paragraph break (clears the segment's
- * `starts_paragraph`; the segments themselves stay as they are). */
-export function useRemoveParagraphBreak(transcriptId: string) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: (segmentId: string) => setParagraphBreak(segmentId, false),
-    onSettled: () => void client.invalidateQueries({ queryKey: ['transcript', transcriptId] }),
-  })
 }
 
 /** PATCH a segment's speaker (and optionally its paragraph flag). */
@@ -175,20 +124,4 @@ export async function reassignRangeSpeaker(
     await updateSegment(segmentId, { speaker_id: input.speakerId })
   }
   return splits
-}
-
-/** `reassignRangeSpeaker` as a mutation over the cached transcript. */
-export function useReassignRangeSpeaker(transcript: Transcript | undefined) {
-  const client = useQueryClient()
-  return useMutation({
-    mutationFn: async (input: {
-      startTokenId: string
-      endTokenId: string
-      speakerId: string | null
-    }) => {
-      if (transcript) await reassignRangeSpeaker(transcript, input)
-    },
-    onSettled: () =>
-      transcript && void client.invalidateQueries({ queryKey: ['transcript', transcript.id] }),
-  })
 }

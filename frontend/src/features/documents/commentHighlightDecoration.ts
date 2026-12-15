@@ -8,9 +8,7 @@ export const commentHighlightPluginKey = new PluginKey<string | null>('commentHi
  * Highlights whichever comment mark matches the currently hovered/selected
  * comment (`useCommentsStore`'s `hoveredId ?? selectedId`, pushed in from
  * `DocumentEditor` via `setMeta`) — the same "point at this range" affordance
- * `TranscriptViewer` gets for free from its own selection-range background,
- * but comment marks here aren't a `NodeSelection`, so this needs its own
- * decoration. Separate plugin from `commentResolvedDecoration` (rather than
+ * the transcript editor's overlay decorations give a comment's range. Separate plugin from `commentResolvedDecoration` (rather than
  * folding highlight into that one's map) since the two are pushed from
  * independent React state and would otherwise fight over one `setMeta` shape.
  */

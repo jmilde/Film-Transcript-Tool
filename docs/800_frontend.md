@@ -173,37 +173,41 @@ The player displays:
 
 ---
 
-# 8. Transcript Viewer
+# 8. Transcript Editor
 
 Transcripts — the original and a side-by-side translation alike — are shown
-in an editor: users click anywhere and
-type, like a text document, while the structured model (tokens with ids and
-timing, segments, anchors) is kept underneath. Text saves about a second after
-typing stops; Enter inserts a paragraph break, Backspace at a paragraph's
-start joins it with the one before, and ⌘/Ctrl+S saves immediately. For
-viewer-role members it is read-only, and a click seeks to the word. The
-design and its measurements are in
+in an editor: users click anywhere and type, like a text document, while the
+structured model (tokens with ids and timing, segments, anchors) is kept
+underneath. The design and its measurements are in
 `docs/specs/2026-12-14-transcript-editor-design.md`.
 
+- **Text** saves about a second after typing stops (⌘/Ctrl+S saves at once);
+  unchanged words keep their timing (`docs/500_transcript_model.md` §8.8).
+- **Enter** inserts a paragraph break before the word under the cursor;
+  **Backspace** at a paragraph's start (or **Delete** at its end) joins it
+  with its neighbour. Joining across a speaker change credits the joined
+  words to the first speaker.
+- **Speakers**: a row of speaker chips above the text renames a speaker
+  everywhere; each speaker block's label is a picker that reassigns that
+  block. Unnamed speakers are labelled by their diarization number
+  ("Speaker 1", "Speaker 2", …) so they stay distinguishable.
+- **Viewer-role** members get the same view read-only; a click seeks to the
+  word.
+
 Each transcript is edited independently: editing a translation never changes
-the original (`docs/500_transcript_model.md` §13). The loading and empty
-states use the read-only viewer, which works as described in the rest of this
-section (and §10's edit popup).
+the original (`docs/500_transcript_model.md` §13). Until a transcript has
+loaded, the pane shows a loading skeleton or an empty-state message.
 
-The transcript viewer displays:
+The editor displays:
 
-- speaker name
+- speaker labels
 - transcript paragraphs, each with its start timecode
-- tokens
+- the words
 
-Paragraphs start at a speaker change, at a user-inserted paragraph break
-(a segment's `starts_paragraph`, see `docs/500_transcript_model.md` §4), or
-where long runs are chunked automatically (~30s, preferring sentence ends).
-Hovering a user-inserted paragraph shows a "Join with previous paragraph"
-button that removes the break. Automatic breaks have no such button.
-
-Unnamed speakers are labelled by their diarization number ("Speaker 1",
-"Speaker 2", …) so they stay distinguishable.
+Paragraphs start at a speaker change or at a user-inserted paragraph break
+(a segment's `starts_paragraph`, see `docs/500_transcript_model.md` §4).
+Long paragraphs also get display-only breaks with a timecode (~30s,
+preferring sentence ends); these aren't stored and can't be removed.
 
 Active tokens are highlighted during playback.
 
@@ -216,24 +220,20 @@ During playback:
 1. Current video time is tracked.
 2. The matching token is found.
 3. The token is highlighted.
-4. Optional auto-follow scrolls the transcript.
+4. Optional auto-follow scrolls the transcript (while the editor isn't
+   focused, so it never scrolls away from where the user is typing).
 
-Users can disable auto-follow.
+Users can disable auto-follow. Double-clicking a word plays from it.
 
 ---
 
 # 10. Transcript Selection
 
-Users select transcript ranges by dragging over text.
+Users select text as in any editor (drag, Shift+arrows, double-click a word).
 
-A selection shows a popup floating above the selected range (tracking it as
-the drag extends, flipping to below the selection if there's no room above,
-and pinning to the top of the viewport if there's no room on either side),
-rather than a bar docked to the panel header — the same "hover above the
-selection" pattern the document editor's bubble menu uses. The popup is
-rendered outside the scrollable transcript panel (fixed to the viewport,
-not clipped by the panel's own box), so it's never hidden just because its
-ideal position would fall partly outside the panel. It displays:
+A non-empty selection shows a popup floating above it (the same TipTap
+bubble menu the document editor uses), rendered outside the scrollable
+panel so it's never clipped. It displays:
 
 - selected text
 - start timecode
@@ -242,22 +242,17 @@ ideal position would fall partly outside the panel. It displays:
 Available actions:
 
 - play selection
-- edit — clearing the text to empty deletes the whole selection (any
-  token span, not just a single segment); replacing it with new text is a
-  same-segment merge. There is no separate delete action.
-- comment
 - copy
+- highlight / remove highlight
+- comment
 - add to document (queues a clip block insert into the document panel's
   active document — see §19)
-- new paragraph here — inserts a paragraph break before the first selected
-  word (only offered when that word doesn't already start a paragraph)
 - change speaker… — credits just the selected words to another speaker,
   splitting segments at the selection's edges when they fall mid-segment
 
-Backspace/Delete also deletes the current selection directly (without
-opening the edit popup first), as long as focus isn't inside a text input
-(the search box, or an open edit/comment draft) — same "clear it to delete
-it" rule as above, just via a shortcut.
+Editing the selected text is just typing over it; Backspace/Delete removes
+it. Comments are underlined (open / resolved colours); clicking inside one
+selects it in the comments panel, and hovering previews its range.
 
 ---
 
@@ -484,7 +479,7 @@ Save
 
 Backspace / Delete
 
-Delete the current transcript selection (§10)
+Delete the selected text (§10)
 ```
 
 Playback shortcuts are ignored while typing in a text field and when

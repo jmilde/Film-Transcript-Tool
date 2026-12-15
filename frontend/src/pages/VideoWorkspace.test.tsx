@@ -26,13 +26,6 @@ const SPEAKER_ID = '00000000-0000-0000-0000-0000000000s1'
 beforeEach(() => {
   useSelectionStore.getState().clear()
   useSearchOverlayStore.setState({ isOpen: false, query: '' })
-
-  // This page renders TranscriptViewer, which virtualizes its token rows via
-  // @tanstack/react-virtual — see the same stub (and its rationale) in
-  // TranscriptViewer.test.tsx. jsdom reports 0 for clientHeight/offsetHeight,
-  // which would otherwise make the virtualizer compute zero visible rows.
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40)
 })
 
 afterEach(() => {

@@ -17,7 +17,7 @@ import {
   Search as SearchIcon,
   UserRound as SpeakerIcon,
 } from 'lucide-react'
-import { api, unwrap } from '../../api/client'
+import { setTokenHighlight } from '../../api/hooks/useTokens'
 import type { Speaker } from '../../api/hooks/useSpeakers'
 import type { Token, Transcript } from '../../api/hooks/useTranscripts'
 import {
@@ -36,6 +36,7 @@ import { SelectionToolbar } from '../toolbar/SelectionToolbar'
 import type { ToolbarAction } from '../toolbar/SelectionToolbar'
 import { formatTime } from '../player/format'
 import { speakerLabel } from '../transcript/speakerLabel'
+import { SpeakerBar } from '../transcript/SpeakerBar'
 import { normalizeText, transcriptToDoc } from './transcriptDoc'
 import {
   joinParagraphs,
@@ -119,15 +120,6 @@ interface SelectionInfo {
 
 function wordsIn(editor: Editor, from: number, to: number): WordRange[] {
   return wordRanges(editor.state.doc).filter((w) => w.to > from && w.from < to)
-}
-
-async function setHighlight(tokenId: string, isHighlighted: boolean) {
-  return unwrap(
-    await api.PATCH('/tokens/{token_id}/highlight', {
-      params: { path: { token_id: tokenId } },
-      body: { is_highlighted: isHighlighted },
-    }),
-  )
 }
 
 /**
@@ -768,7 +760,7 @@ export function TranscriptEditor({
     const editor = editorRef.current
     if (!ends || !editor) return
     const next = !allHighlighted
-    await Promise.all(ends.words.map((w) => setHighlight(w.id, next)))
+    await Promise.all(ends.words.map((w) => setTokenHighlight(w.id, next)))
     const tr = editor.state.tr
     const tokenType = editor.schema.marks.token
     for (const w of ends.words) {
@@ -978,6 +970,8 @@ export function TranscriptEditor({
                 : 'Saved'}
         </span>
       </div>
+      {/* Click a speaker to rename it everywhere it's credited. */}
+      <SpeakerBar videoId={videoId} speakers={speakers ?? []} canEdit={canEdit} />
       <div ref={scrollRef} className="flex-1 overflow-y-auto">
         <EditorContent editor={editor} />
       </div>

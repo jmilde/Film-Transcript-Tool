@@ -295,7 +295,7 @@ export function DocumentEditor({ projectId, documentId, variant = 'panel' }: Doc
   // state via a transaction, rather than storing it redundantly on the mark
   // itself or poking the DOM directly (PM would silently wipe a DOM
   // attribute the next time it redraws a mark span from `renderHTML`) —
-  // mirrors TranscriptViewer's commentedTokenInfo pattern, just PM-native.
+  // the same pattern the transcript editor's overlay plugin uses.
   useEffect(() => {
     if (!editor) return
     const resolvedByCommentId = new Map((comments ?? []).map((c) => [c.id, c.resolved]))
@@ -303,8 +303,7 @@ export function DocumentEditor({ projectId, documentId, variant = 'panel' }: Doc
   }, [editor, comments])
 
   // Which clip nodes carry a comment, and whether the "strongest" (most
-  // recently unresolved) one is resolved — same precedence rule as
-  // TranscriptViewer's commentedTokenInfo.
+  // recently unresolved) one is resolved.
   const clipCommentStatus = useMemo(() => {
     const map = new Map<string, ClipCommentStatus>()
     for (const comment of comments ?? []) {
@@ -355,7 +354,7 @@ export function DocumentEditor({ projectId, documentId, variant = 'panel' }: Doc
   // `highlightedCommentId` above), so hovering a comment in
   // `DocumentCommentsPanel` highlights it without yanking the scroll
   // position, while clicking (which sets `selectedId`) does jump to it —
-  // the same split TranscriptViewer makes between token hover and selection.
+  // the same split the transcript editor makes between hover and selection.
   const contentRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!selectedCommentId) return
