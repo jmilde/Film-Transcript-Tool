@@ -19,6 +19,7 @@ export const TranscriptParagraph = Node.create({
     return {
       key: { default: null, rendered: false },
       speakerId: { default: null, rendered: false },
+      userBreak: { default: false, rendered: false },
       firstTokenId: { default: null, rendered: false },
       lastTokenId: { default: null, rendered: false },
       savedText: { default: '', rendered: false },

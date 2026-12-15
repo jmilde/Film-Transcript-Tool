@@ -37,7 +37,12 @@ import type { ToolbarAction } from '../toolbar/SelectionToolbar'
 import { formatTime } from '../player/format'
 import { speakerLabel } from '../transcript/speakerLabel'
 import { normalizeText, transcriptToDoc } from './transcriptDoc'
-import { joinParagraphs, splitParagraphAt } from './structureEdits'
+import {
+  joinParagraphs,
+  setBlockSpeaker,
+  setRangeSpeaker,
+  splitParagraphAt,
+} from './structureEdits'
 import {
   REINDEX_META,
   nowPlayingKey,
@@ -47,6 +52,7 @@ import {
   wordRanges,
 } from './transcriptExtensions'
 import type { StructureHandlers, WordRange } from './transcriptExtensions'
+import type { SegmentLayout } from '../../api/hooks/useTranscripts'
 
 const SAVE_DEBOUNCE_MS = 1000
 const FROM_SERVER = 'transcriptEditorFromServer'
@@ -331,7 +337,10 @@ export function TranscriptEditor({
       const result = await run()
       if (result?.kind === 'local') {
         const tr = result.apply(editor.state)
+        // A local mirror that can't apply (e.g. a word moved meanwhile)
+        // falls back to rebuilding from the server.
         if (tr) editor.view.dispatch(tr.setMeta(FROM_SERVER, true))
+        else await reloadDoc()
       } else if (result?.kind === 'reload') {
         await reloadDoc(result.focusTokenId)
       }
@@ -355,10 +364,21 @@ export function TranscriptEditor({
     return { index, node: editor.state.doc.child(index), start: $pos.start(1), end: $pos.end(1) }
   }
 
-  /** The word id at `tokenId`'s current position (positions can shift while
-   * the server call is in flight). */
-  function wordFromOf(state: EditorState, tokenId: string) {
-    return wordRanges(state.doc).find((w) => w.id === tokenId)?.from ?? null
+  function nextKey() {
+    localKey += 1
+    return `local-${localKey}`
+  }
+
+  /** Segments in document order with their words — the structure the range
+   * speaker change needs, read from the editor instead of refetched. */
+  function layoutOf(doc: PMNode): SegmentLayout {
+    const segments: SegmentLayout['segments'] = []
+    for (const word of wordRanges(doc)) {
+      const last = segments[segments.length - 1]
+      if (last && last.id === word.segmentId) last.tokens.push({ id: word.id })
+      else if (word.segmentId) segments.push({ id: word.segmentId, tokens: [{ id: word.id }] })
+    }
+    return segments.length ? { segments } : { segments: [] }
   }
 
   handlers.current = {
@@ -382,15 +402,8 @@ export function TranscriptEditor({
           const [, tail] = await api.split(word.segmentId, word.id, true)
           segment = { from: word.segmentId, to: tail.id }
         }
-        localKey += 1
-        const key = `local-${localKey}`
-        return {
-          kind: 'local',
-          apply: (state) => {
-            const from = wordFromOf(state, word.id)
-            return from === null ? null : splitParagraphAt(state, from, key, segment)
-          },
-        }
+        const key = nextKey()
+        return { kind: 'local', apply: (state) => splitParagraphAt(state, word.id, key, segment) }
       }),
     onJoin: (direction) =>
       void structural(async () => {
@@ -410,17 +423,24 @@ export function TranscriptEditor({
         const api = callbacks.current.segmentApi
         if (firstNode.attrs.speakerId === secondNode.attrs.speakerId) {
           await api.setParagraphBreak(segmentIds[0], false)
-          return { kind: 'local', apply: (state) => joinParagraphs(state, second) }
+        } else {
+          // Across speakers the joined words take the first speaker.
+          for (const segmentId of segmentIds) {
+            await api.update(segmentId, {
+              speaker_id: firstNode.attrs.speakerId as string | null,
+              starts_paragraph: false,
+            })
+          }
         }
-        // Across speakers the joined words take the first speaker; that can
-        // also merge with what follows, so rebuild from the server.
-        for (const segmentId of segmentIds) {
-          await api.update(segmentId, {
-            speaker_id: firstNode.attrs.speakerId as string | null,
-            starts_paragraph: false,
-          })
+        // Keyed by its first word, since joining can shift paragraph indices.
+        const firstWord = words[0].id
+        return {
+          kind: 'local',
+          apply: (state) => {
+            const at = wordRanges(state.doc).find((w) => w.id === firstWord)
+            return at ? joinParagraphs(state, state.doc.resolve(at.from).index(0)) : null
+          },
         }
-        return { kind: 'reload', focusTokenId: words[0]?.id }
       }),
   }
 
@@ -442,7 +462,10 @@ export function TranscriptEditor({
       for (const segmentId of segmentIds) {
         await callbacks.current.segmentApi.update(segmentId, { speaker_id: speakerId })
       }
-      return { kind: 'reload' }
+      return {
+        kind: 'local',
+        apply: (state) => setBlockSpeaker(state, first, end, speakerId),
+      }
     })
   }
 
@@ -853,14 +876,26 @@ export function TranscriptEditor({
       const { from, to } = editor.state.selection
       const words = wordsIn(editor, from, to)
       if (words.length === 0) return
-      const fresh = await callbacks.current.reloadTranscript()
-      if (!fresh) return
-      await reassignRangeSpeaker(fresh, {
+      const all = wordRanges(editor.state.doc)
+      const last = words[words.length - 1]
+      const after = all[all.findIndex((w) => w.id === last.id) + 1]
+      const splits = await reassignRangeSpeaker(layoutOf(editor.state.doc), {
         startTokenId: words[0].id,
-        endTokenId: words[words.length - 1].id,
+        endTokenId: last.id,
         speakerId,
       })
-      return { kind: 'reload', focusTokenId: words[0].id }
+      const keys: [string, string] = [nextKey(), nextKey()]
+      return {
+        kind: 'local',
+        apply: (state) =>
+          setRangeSpeaker(
+            state,
+            { startTokenId: words[0].id, endTokenId: last.id, afterTokenId: after?.id ?? null },
+            speakerId,
+            splits,
+            keys,
+          ),
+      }
     })
   }
 

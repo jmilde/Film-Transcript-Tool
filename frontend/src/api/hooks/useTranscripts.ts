@@ -116,28 +116,44 @@ export async function updateSegment(
   )
 }
 
+/** Just the structure `reassignRangeSpeaker` needs: segments in order with
+ * their visible token ids. A `Transcript` fits, and so does what the
+ * transcript editor derives from its own document. */
+export interface SegmentLayout {
+  segments: { id: string; tokens: { id: string }[] }[]
+}
+
+/** A segment split made by `reassignRangeSpeaker`: `atTokenId` now starts
+ * segment `to`, split off `from`. */
+export interface SegmentSplit {
+  atTokenId: string
+  from: string
+  to: string
+}
+
 /**
  * Credit a token range to `speakerId`, even part-way through segments: split
  * off the range's edges where they fall inside a segment, then reassign every
  * segment the range now covers. Sequential requests (each split depends on the
  * previous one's result) — not atomic, but every step leaves a valid
- * transcript. `transcript` must be current (its segments are used to find the
- * range's edges).
+ * transcript. `layout` must be current. Returns the splits made.
  */
 export async function reassignRangeSpeaker(
-  transcript: Transcript,
+  layout: SegmentLayout,
   input: { startTokenId: string; endTokenId: string; speakerId: string | null },
-) {
-  const segments = transcript.segments
+): Promise<SegmentSplit[]> {
+  const segments = layout.segments
+  const splits: SegmentSplit[] = []
   const indexOf = (tokenId: string) =>
     segments.findIndex((s) => s.tokens.some((t) => t.id === tokenId))
   const si = indexOf(input.startTokenId)
   const ei = indexOf(input.endTokenId)
-  if (si === -1 || ei === -1) return
+  if (si === -1 || ei === -1) return splits
 
   let startSegmentId = segments[si].id
   if (segments[si].tokens[0].id !== input.startTokenId) {
     const [, tail] = await splitSegment(startSegmentId, input.startTokenId)
+    splits.push({ atTokenId: input.startTokenId, from: startSegmentId, to: tail.id })
     startSegmentId = tail.id
   }
   // When the range sits in one segment, its end now lives in the tail.
@@ -145,7 +161,9 @@ export async function reassignRangeSpeaker(
   const endTokens = segments[ei].tokens
   const endAt = endTokens.findIndex((t) => t.id === input.endTokenId)
   if (endAt < endTokens.length - 1) {
-    await splitSegment(endSegmentId, endTokens[endAt + 1].id)
+    const after = endTokens[endAt + 1].id
+    const [, tail] = await splitSegment(endSegmentId, after)
+    splits.push({ atTokenId: after, from: endSegmentId, to: tail.id })
   }
 
   const covered = [
@@ -156,6 +174,7 @@ export async function reassignRangeSpeaker(
   for (const segmentId of covered) {
     await updateSegment(segmentId, { speaker_id: input.speakerId })
   }
+  return splits
 }
 
 /** `reassignRangeSpeaker` as a mutation over the cached transcript. */

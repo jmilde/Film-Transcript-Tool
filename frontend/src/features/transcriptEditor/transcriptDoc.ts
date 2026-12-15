@@ -4,6 +4,9 @@ import type { Token, Transcript } from '../../api/hooks/useTranscripts'
 /** One editor paragraph: a contiguous token run under one speaker. */
 export interface EditorParagraph {
   speakerId: string | null
+  /** Starts with a user paragraph break (its first segment's
+   * `starts_paragraph`), as opposed to a speaker change. */
+  userBreak: boolean
   tokens: Token[]
 }
 
@@ -22,7 +25,11 @@ export function paragraphsOf(transcript: Transcript): EditorParagraph[] {
     if (last && last.speakerId === segment.speaker_id && !segment.starts_paragraph) {
       last.tokens.push(...segment.tokens)
     } else {
-      paragraphs.push({ speakerId: segment.speaker_id, tokens: [...segment.tokens] })
+      paragraphs.push({
+        speakerId: segment.speaker_id,
+        userBreak: segment.starts_paragraph,
+        tokens: [...segment.tokens],
+      })
     }
   }
   return paragraphs
@@ -73,6 +80,7 @@ export function paragraphAttrs(paragraph: EditorParagraph) {
   return {
     key: `p${nextKey}`,
     speakerId: paragraph.speakerId,
+    userBreak: paragraph.userBreak,
     firstTokenId: paragraph.tokens[0]?.id ?? null,
     lastTokenId: paragraph.tokens[paragraph.tokens.length - 1]?.id ?? null,
     savedText: tokensText(paragraph.tokens),
