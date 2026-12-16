@@ -8,6 +8,14 @@ import { server } from './server'
 // test doesn't leak into the next within the same file.
 afterEach(cleanup)
 
+// ProseMirror's DOMObserver, when an editor is destroyed with DOM mutations
+// still queued, schedules one last untracked 20ms timeout to flush them. If a
+// test file finishes inside that window, the timer fires after the jsdom
+// environment is torn down and throws "document is not defined" as an
+// unhandled error, attributed to whichever file runs next. Waiting out the
+// window once per file lets those timers run while `document` still exists.
+afterAll(() => new Promise((resolve) => setTimeout(resolve, 50)))
+
 // jsdom lacks ResizeObserver, which react-resizable-panels constructs on mount.
 if (!('ResizeObserver' in globalThis)) {
   globalThis.ResizeObserver = class {

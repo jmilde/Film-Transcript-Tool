@@ -11,7 +11,7 @@ export interface ToolbarAction {
 }
 
 /** A single-field "type then Confirm/Cancel" draft — the Comment button's
- * flow in `TranscriptViewer`, and identically the Edit-to-merge flow. */
+ * flow in the transcript and document editors. */
 export interface ToolbarDraft {
   label: string
   value: string
@@ -48,12 +48,11 @@ const VARIANT_CLASSES: Record<NonNullable<ToolbarAction['variant']>, string> = {
 
 /**
  * The shared "what can I do with this selection" popup — one implementation
- * for a selected transcript range (`TranscriptViewer`), a document text
- * selection, and a selected clip node (both via `DocumentEditor`'s
- * `BubbleMenu`, Phase E6). Renders either an action-button row with a
- * one-line summary of what's selected, or (via `mode: 'draft'`) a single
- * inline text field with Confirm/Cancel — the same swap-to-draft-input
- * pattern the Comment/Edit actions already use.
+ * for a selected transcript range (`TranscriptEditor`), a document text
+ * selection, and a selected clip node (all via a TipTap `BubbleMenu`).
+ * Renders either an action-button row with a one-line summary of what's
+ * selected, or (via `mode: 'draft'`) a single inline text field with
+ * Confirm/Cancel — the swap-to-draft-input pattern the Comment action uses.
  */
 export function SelectionToolbar(props: SelectionToolbarProps) {
   if (props.mode === 'draft') {

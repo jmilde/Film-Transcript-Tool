@@ -64,11 +64,14 @@ directly. Each one:
 
 1. saves any pending text (and waits for it), so token ids are current;
 2. calls the segment endpoints;
-3. applies the change to the document: **Enter** and **same-speaker joins**
-   are mirrored locally (split/join the paragraph, fix its bounding ids, and
-   re-tag the moved words' segment); everything else rebuilds the document
-   from a fresh `GET /transcripts/{id}`, keeping the scroll position and
-   putting the cursor back by token id.
+3. mirrors the change locally, without refetching: split where the server
+   split (re-tagging the moved words' segment), set speakers and break
+   flags, then *normalize* — join every paragraph that continues its
+   predecessor's speaker without a user break. That is the same rule a fresh
+   load builds paragraphs with (each paragraph records whether it starts with
+   a user break), so the local result matches what the server would show.
+   Only if a local mirror can't apply does the editor rebuild from a fresh
+   `GET /transcripts/{id}`.
 
 Local structural edits stay out of undo history (undoing one locally would
 diverge from the server), but typing before them remains undoable. A full
@@ -171,9 +174,13 @@ Fixed since phase 2:
   remaining full rebuilds and the viewer's refetches download ~0.34 MB
   instead of ~2.5 MB at 10,000 words.
 
+- **No rebuilds for structural edits anymore**: cross-speaker joins, the
+  block speaker picker and range speaker changes are mirrored locally too
+  (§2a). Live check: after each, the editor matched a fresh load exactly,
+  with no transcript refetch.
+
 Still open:
 
-- **Rebuilds** remain for cross-speaker joins and speaker changes (rare).
 Also added when switching the video page over: display-only timecodes at each
 paragraph start plus visual breaks inside long paragraphs (the viewer's
 ~30 s / sentence-end rule, not stored or editable); hovering a comment

@@ -4,7 +4,6 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { MAX_SECONDS, TARGET_SECONDS, endsSentence } from '../transcript/chunkTokens'
 import { formatTime } from '../player/format'
 
 /** A paragraph of transcript: one speaker's contiguous words. Attrs are
@@ -19,6 +18,7 @@ export const TranscriptParagraph = Node.create({
     return {
       key: { default: null, rendered: false },
       speakerId: { default: null, rendered: false },
+      userBreak: { default: false, rendered: false },
       firstTokenId: { default: null, rendered: false },
       lastTokenId: { default: null, rendered: false },
       savedText: { default: '', rendered: false },
@@ -265,6 +265,15 @@ export const Overlays = Extension.create({
     ]
   },
 })
+
+/** Visual chunking: break at a sentence end once a chunk has run this long… */
+const TARGET_SECONDS = 30
+/** …or regardless, once it has run this long (unpunctuated ASR output). */
+const MAX_SECONDS = 45
+
+function endsSentence(text: string): boolean {
+  return /[.!?]$/.test(text.trim())
+}
 
 export const chunkTimecodesKey = new PluginKey<DecorationSet>('chunkTimecodes')
 

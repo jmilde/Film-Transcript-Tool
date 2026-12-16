@@ -67,7 +67,7 @@ function SpeakerChip({
     return (
       <input
         ref={inputRef}
-        aria-label={`Rename ${speaker.name ?? 'speaker'}`}
+        aria-label={`Rename ${speakerLabel(speaker)}`}
         value={name}
         onChange={(e) => setName(e.target.value)}
         onBlur={commit}

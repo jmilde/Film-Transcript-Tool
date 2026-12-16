@@ -14,7 +14,7 @@ import { useDocumentPanelStore } from '../store/documentPanel'
 import { useSearchOverlayStore } from '../store/searchOverlay'
 import { VideoPlayer } from '../features/player/VideoPlayer'
 import { Waveform } from '../features/player/Waveform'
-import { TranscriptViewer } from '../features/transcript/TranscriptViewer'
+import { TranscriptPlaceholder } from '../features/transcript/TranscriptPlaceholder'
 import { TranscriptEditor } from '../features/transcriptEditor/TranscriptEditor'
 import { postReplaceRange } from '../api/hooks/useTokens'
 import { CommentsPanel } from '../features/comments/CommentsPanel'
@@ -166,8 +166,8 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   }, [pendingSearch, comments, setSelectionRange])
 
   // Transcripts — the original and a side-by-side translation alike — are
-  // edited in place (free typing over the structured model); the read-only
-  // viewer covers the loading/empty states. Each transcript is independent:
+  // edited in place (free typing over the structured model); before there's
+  // a transcript, a placeholder shows loading or the empty state. Each transcript is independent:
   // editing a translation never touches the original.
   function transcriptPane(pane: {
     transcript: Transcript | undefined
@@ -193,17 +193,7 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
         onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', t.id] })}
       />
     ) : (
-      <TranscriptViewer
-        transcript={t}
-        speakers={speakers}
-        comments={pane.comments}
-        isLoading={pane.isLoading}
-        onSeekToken={seek}
-        onPlaySelection={playSelection}
-        onPlayFrom={playFrom}
-        canEdit={canEdit}
-        videoId={videoId}
-      />
+      <TranscriptPlaceholder isLoading={pane.isLoading} />
     )
   }
   const originalTranscriptPane = transcriptPane({
