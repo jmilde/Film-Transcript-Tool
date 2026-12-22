@@ -12,6 +12,12 @@ class TokenHighlightUpdate(BaseModel):
     is_highlighted: bool
 
 
+class TokenTimingUpdate(BaseModel):
+    # Either or both; setting one edge alone keeps the token's duration.
+    start_time: float | None = None
+    end_time: float | None = None
+
+
 class TokenMergeItem(BaseModel):
     token_id: uuid.UUID
 

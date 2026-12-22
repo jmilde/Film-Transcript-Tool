@@ -514,6 +514,23 @@ Within its span, each word gets a share proportional to its length.
 
 ---
 
+# 8.9 Set Timing by Hand
+
+Used when an estimated time is off: the user plays or scrubs to where a word
+starts (or ends) and sets that edge to the playhead.
+
+- The given edge is set; setting only one edge moves the word and keeps its
+  duration. A word cannot end before it starts.
+- The word's timing becomes `manual` and is never re-estimated.
+- The runs of estimated words directly before and after it are re-estimated
+  against the new time (§8.8, "Timing of typed words"), so words typed
+  before it end where it starts and words after it follow it. Fixing one
+  word per sentence is usually enough.
+
+Words with `source` or `manual` timing next to it are not moved.
+
+---
+
 # 9. Token Ordering
 
 Tokens have an ordering within a transcript.

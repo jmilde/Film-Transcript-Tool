@@ -617,6 +617,29 @@ Request:
 
 ---
 
+## Set Token Timing
+
+```
+PATCH /tokens/{token_id}/timing
+```
+
+Sets a word's start and/or end time by hand, typically to the playhead
+(`docs/500_transcript_model.md` §8.9). Setting one edge alone keeps the
+word's duration. The word's `timing_source` becomes `manual`, and the
+estimated words directly around it are re-estimated. Returns the word and
+those words, in order. `400 TOKEN_TIMING_INVALID` if it would end before it
+starts or neither edge is given.
+
+Request:
+
+```json
+{
+	"start_time": 12.5
+}
+```
+
+---
+
 ## Merge Tokens
 
 ```

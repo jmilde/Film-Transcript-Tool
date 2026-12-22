@@ -652,6 +652,71 @@ describe('VideoWorkspace', () => {
     expect(word('00000000-0000-0000-0000-0000000000k1')).not.toHaveAttribute('data-estimated')
   })
 
+  describe('setting a word’s timing from the playhead', () => {
+    const WORLD = '00000000-0000-0000-0000-0000000000k2'
+    let body: unknown
+    beforeEach(() => {
+      body = undefined
+      handlers()
+      server.use(
+        http.patch('http://localhost:8000/tokens/:tokenId/timing', async ({ params, request }) => {
+          body = await request.json()
+          return HttpResponse.json([
+            {
+              id: params.tokenId,
+              segment_id: '00000000-0000-0000-0000-0000000000g1',
+              original_text: 'world',
+              edited_text: null,
+              text: 'world',
+              start_time: 12.5,
+              end_time: 13,
+              timing_source: 'manual',
+              is_highlighted: false,
+            },
+          ])
+        }),
+      )
+    })
+
+    /** Puts the (jsdom) video's playhead at `seconds`. */
+    async function playheadAt(seconds: number) {
+      const video = await waitFor(() => {
+        const el = document.querySelector('video')
+        expect(el).not.toBeNull()
+        return el as HTMLVideoElement
+      })
+      Object.defineProperty(video, 'currentTime', { configurable: true, value: seconds })
+    }
+
+    it('sets the start of the word at the cursor on Alt+I', async () => {
+      renderWorkspace()
+      const root = await editorRoot()
+      const { editor } = root
+      await playheadAt(12.5)
+      editor.commands.setTextSelection(9) // inside "world"
+
+      fireEvent.keyDown(root, { key: 'ˆ', code: 'KeyI', altKey: true })
+
+      await waitFor(() => expect(body).toEqual({ start_time: 12.5 }))
+      await waitFor(() =>
+        expect(document.querySelector(`[data-token-id="${WORLD}"]`)).not.toHaveAttribute(
+          'data-estimated',
+        ),
+      )
+    })
+
+    it('sets the end of the selection’s last word from the toolbar', async () => {
+      renderWorkspace()
+      const { editor } = await editorRoot()
+      await playheadAt(13)
+      editor.commands.setTextSelection({ from: 1, to: 12 })
+
+      await userEvent.click(await screen.findByRole('button', { name: /End at playhead/ }))
+
+      await waitFor(() => expect(body).toEqual({ end_time: 13 }))
+    })
+  })
+
   it('clears a failed save once the text is undone, unblocking structural edits', async () => {
     handlers()
     server.use(

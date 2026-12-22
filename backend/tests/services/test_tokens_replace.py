@@ -4,7 +4,9 @@ from app.models.user import User
 from app.services.tokens import (
     SECONDS_PER_CHAR,
     TokenRangeInvalidError,
+    TokenTimingInvalidError,
     replace_range,
+    set_token_timing,
 )
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -327,3 +329,60 @@ def test_retyping_mid_transcript_over_several_saves_stays_in_its_window(
     assert who.end_time > who.start_time and were.end_time > were.start_time
     assert you.timing_source == TimingSource.SOURCE
     _assert_ordered(tokens)
+
+
+# ----- setting timing by hand ---------------------------------------------------
+
+
+def test_setting_a_start_moves_the_word_and_the_typed_words_after_it(
+    db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    _shift_second_segment(db_session, transcript, 10)  # How at 11.2
+    _replace(db_session, user, transcript, 0, 1, "Hello there. So yes indeed.")
+    so, yes, indeed = _visible(db_session, transcript)[2:5]
+    duration = so.end_time - so.start_time
+
+    changed = set_token_timing(db_session, so, 5.0, None, user_id=user.id)
+
+    assert [t.id for t in changed] == [so.id, yes.id, indeed.id]
+    assert so.timing_source == TimingSource.MANUAL
+    assert (so.start_time, so.end_time) == pytest.approx((5.0, 5.0 + duration))
+    # The typed words after it follow it at a speaker's pace.
+    assert yes.start_time == pytest.approx(so.end_time)
+    assert indeed.end_time == pytest.approx(so.end_time + len("yes indeed. ") * SECONDS_PER_CHAR)
+    assert yes.timing_source == TimingSource.ESTIMATED
+    _assert_ordered(_visible(db_session, transcript))
+
+
+def test_typed_words_before_a_set_start_sit_right_before_it(
+    db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    _shift_second_segment(db_session, transcript, 10)
+    _replace(db_session, user, transcript, 0, 1, "Hello there. So yes indeed.")
+    so, yes, indeed = _visible(db_session, transcript)[2:5]
+
+    set_token_timing(db_session, indeed, 6.0, 6.5, user_id=user.id)
+
+    assert yes.end_time == pytest.approx(6.0)
+    assert so.start_time == pytest.approx(6.0 - len("So yes ") * SECONDS_PER_CHAR)
+
+
+def test_setting_timing_never_moves_provider_words(db_session: Session, user: User) -> None:
+    transcript = _seed(db_session, user)
+    hello, there, how = _visible(db_session, transcript)[:3]
+
+    changed = set_token_timing(db_session, there, None, 1.0, user_id=user.id)
+
+    assert changed == [there]
+    assert (there.start_time, there.end_time) == pytest.approx((0.6, 1.0))
+    assert (hello.start_time, how.start_time) == (0.0, 1.2)
+
+
+def test_a_timing_that_ends_before_it_starts_is_rejected(db_session: Session, user: User) -> None:
+    transcript = _seed(db_session, user)
+    there = _visible(db_session, transcript)[1]
+
+    with pytest.raises(TokenTimingInvalidError):
+        set_token_timing(db_session, there, 2.0, 1.0, user_id=user.id)

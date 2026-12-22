@@ -533,6 +533,27 @@ export interface paths {
         patch: operations["update_token_highlight_tokens__token_id__highlight_patch"];
         trace?: never;
     };
+    "/tokens/{token_id}/timing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Token Timing
+         * @description Set a token's timing by hand; returns it plus the re-estimated typed
+         *     words around it, in order.
+         */
+        patch: operations["update_token_timing_tokens__token_id__timing_patch"];
+        trace?: never;
+    };
     "/tokens/merge": {
         parameters: {
             query?: never;
@@ -1704,6 +1725,13 @@ export interface components {
         TokenSplitRequest: {
             /** Tokens */
             tokens: components["schemas"]["TokenSplitPiece"][];
+        };
+        /** TokenTimingUpdate */
+        TokenTimingUpdate: {
+            /** Start Time */
+            start_time?: number | null;
+            /** End Time */
+            end_time?: number | null;
         };
         /** TranscriptCommentAnchor */
         TranscriptCommentAnchor: {
@@ -3003,6 +3031,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_token_timing_tokens__token_id__timing_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenTimingUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenRead"][];
                 };
             };
             /** @description Validation Error */

@@ -25,6 +25,21 @@ export async function postReplaceRange(input: {
   )
 }
 
+/** `PATCH /tokens/{id}/timing`: set a word's start and/or end by hand (one
+ * edge alone keeps its duration). Returns the word plus the typed words
+ * around it, whose estimated timing the server re-estimated. */
+export async function setTokenTiming(
+  tokenId: string,
+  edges: { start_time?: number; end_time?: number },
+): Promise<Token[]> {
+  return unwrap(
+    await api.PATCH('/tokens/{token_id}/timing', {
+      params: { path: { token_id: tokenId } },
+      body: edges,
+    }),
+  )
+}
+
 /** `PATCH /tokens/{id}/highlight`: a display-only flag. */
 export async function setTokenHighlight(tokenId: string, isHighlighted: boolean): Promise<Token> {
   return unwrap(
