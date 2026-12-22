@@ -30,6 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  server.events.removeAllListeners()
 })
 
 function renderWorkspace(pendingSearch?: PendingSearchNav) {
@@ -149,6 +150,71 @@ function handlers(myRole: 'owner' | 'editor' | 'viewer' = 'editor') {
       HttpResponse.json([]),
     ),
   )
+}
+
+function translationHandlers() {
+  server.use(
+    http.get(`http://localhost:8000/videos/${VIDEO_ID}/transcripts`, () =>
+      HttpResponse.json([
+        {
+          id: TRANSCRIPT_ID,
+          video_id: VIDEO_ID,
+          language: 'en',
+          type: 'original',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: TRANSLATION_ID,
+          video_id: VIDEO_ID,
+          language: 'es',
+          type: 'translation',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ]),
+    ),
+    http.get(`http://localhost:8000/transcripts/${TRANSLATION_ID}`, () =>
+      HttpResponse.json({
+        id: TRANSLATION_ID,
+        video_id: VIDEO_ID,
+        language: 'es',
+        type: 'translation',
+        created_at: '2026-01-01T00:00:00Z',
+        segments: [
+          {
+            id: '00000000-0000-0000-0000-0000000000g1',
+            speaker_id: SPEAKER_ID,
+            tokens: [
+              {
+                id: '00000000-0000-0000-0000-0000000000k3',
+                segment_id: '00000000-0000-0000-0000-0000000000g1',
+                original_text: 'Hola',
+                edited_text: null,
+                text: 'Hola',
+                start_time: 0,
+                end_time: 1,
+              },
+            ],
+          },
+        ],
+      }),
+    ),
+    http.get(`http://localhost:8000/transcripts/${TRANSLATION_ID}/comments`, () =>
+      HttpResponse.json([]),
+    ),
+  )
+}
+
+/** Whether a word is drawn highlighted (inside or wrapping a highlight band). */
+function isHighlighted(el: Element | null) {
+  return Boolean(el?.closest('[data-highlight]') ?? el?.querySelector('[data-highlight]'))
+}
+
+async function editorRoot() {
+  return waitFor(() => {
+    const el = document.querySelector<HTMLElement>('[contenteditable="true"]')
+    expect(el).not.toBeNull()
+    return el as HTMLElement & { editor: Editor }
+  })
 }
 
 describe('VideoWorkspace', () => {
@@ -365,55 +431,7 @@ describe('VideoWorkspace', () => {
 
   it('shows a dual-pane original/translation view once a translation is selected', async () => {
     handlers()
-    server.use(
-      http.get(`http://localhost:8000/videos/${VIDEO_ID}/transcripts`, () =>
-        HttpResponse.json([
-          {
-            id: TRANSCRIPT_ID,
-            video_id: VIDEO_ID,
-            language: 'en',
-            type: 'original',
-            created_at: '2026-01-01T00:00:00Z',
-          },
-          {
-            id: TRANSLATION_ID,
-            video_id: VIDEO_ID,
-            language: 'es',
-            type: 'translation',
-            created_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
-      ),
-      http.get(`http://localhost:8000/transcripts/${TRANSLATION_ID}`, () =>
-        HttpResponse.json({
-          id: TRANSLATION_ID,
-          video_id: VIDEO_ID,
-          language: 'es',
-          type: 'translation',
-          created_at: '2026-01-01T00:00:00Z',
-          segments: [
-            {
-              id: '00000000-0000-0000-0000-0000000000g1',
-              speaker_id: SPEAKER_ID,
-              tokens: [
-                {
-                  id: '00000000-0000-0000-0000-0000000000k3',
-                  segment_id: '00000000-0000-0000-0000-0000000000g1',
-                  original_text: 'Hola',
-                  edited_text: null,
-                  text: 'Hola',
-                  start_time: 0,
-                  end_time: 1,
-                },
-              ],
-            },
-          ],
-        }),
-      ),
-      http.get(`http://localhost:8000/transcripts/${TRANSLATION_ID}/comments`, () =>
-        HttpResponse.json([]),
-      ),
-    )
+    translationHandlers()
     renderWorkspace()
 
     await screen.findByText('Hello', { exact: false })
@@ -432,6 +450,293 @@ describe('VideoWorkspace', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Close translation' }))
     expect(screen.queryByText('Translation (es)')).not.toBeInTheDocument()
+  })
+
+  it('keeps a highlight after the original editor remounts, from the patched cache', async () => {
+    handlers()
+    translationHandlers()
+    // The server's copy of the first word's highlight flag.
+    let highlighted = false
+    let transcriptGets = 0
+    server.use(
+      http.patch('http://localhost:8000/tokens/:tokenId/highlight', async ({ params, request }) => {
+        highlighted = ((await request.json()) as { is_highlighted: boolean }).is_highlighted
+        return HttpResponse.json({
+          id: params.tokenId,
+          segment_id: '00000000-0000-0000-0000-0000000000g1',
+          original_text: 'Hello',
+          edited_text: null,
+          text: 'Hello',
+          start_time: 0,
+          end_time: 1,
+          is_highlighted: highlighted,
+        })
+      }),
+      http.get(`http://localhost:8000/transcripts/${TRANSCRIPT_ID}`, () => {
+        transcriptGets++
+        return HttpResponse.json({
+          id: TRANSCRIPT_ID,
+          video_id: VIDEO_ID,
+          language: 'en',
+          type: 'original',
+          created_at: '2026-01-01T00:00:00Z',
+          segments: [
+            {
+              id: '00000000-0000-0000-0000-0000000000g1',
+              speaker_id: SPEAKER_ID,
+              tokens: [
+                {
+                  id: '00000000-0000-0000-0000-0000000000k1',
+                  segment_id: '00000000-0000-0000-0000-0000000000g1',
+                  original_text: 'Hello',
+                  edited_text: null,
+                  text: 'Hello',
+                  start_time: 0,
+                  end_time: 1,
+                  // Always the first load's state: only patching the cache
+                  // can make the remounted editor show the highlight.
+                  is_highlighted: false,
+                },
+              ],
+            },
+          ],
+        })
+      }),
+    )
+    renderWorkspace()
+
+    const root = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[contenteditable="true"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement & { editor: Editor }
+    })
+    const tiptap = root.editor
+    tiptap.commands.setTextSelection({ from: 1, to: 6 })
+    await userEvent.click(await screen.findByRole('button', { name: 'Highlight' }))
+    await waitFor(() => expect(highlighted).toBe(true))
+    const word = '[data-token-id="00000000-0000-0000-0000-0000000000k1"]'
+    await waitFor(() => expect(isHighlighted(document.querySelector(word))).toBe(true))
+
+    // Opening a translation moves the original pane, remounting its editor
+    // from the query cache — which must not still hold the unhighlighted word.
+    await userEvent.click(screen.getByRole('button', { name: /Translations/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Spanish' }))
+    await waitFor(() =>
+      expect(document.querySelectorAll('[contenteditable="true"]')).toHaveLength(2),
+    )
+    expect(isHighlighted(document.querySelector(word))).toBe(true)
+    // From the patched cache, not a refetch.
+    expect(transcriptGets).toBe(1)
+  })
+
+  it('keeps the text when a save fails and retries it automatically', async () => {
+    handlers()
+    let attempts = 0
+    server.use(
+      http.post('http://localhost:8000/tokens/replace', () => {
+        attempts++
+        return attempts === 1
+          ? HttpResponse.json({ message: 'boom' }, { status: 500 })
+          : HttpResponse.json([])
+      }),
+    )
+    renderWorkspace()
+    const { editor } = await editorRoot()
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' again')
+
+    const alert = await screen.findByRole('alert', {}, { timeout: 3000 })
+    expect(alert).toHaveTextContent('retry automatically')
+    expect(screen.getByTestId('save-status')).toHaveTextContent('Not saved, retrying…')
+    expect(editor.state.doc.textContent).toContain('again')
+
+    // No click: the first automatic retry (after ~1s) succeeds.
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument(), {
+      timeout: 3000,
+    })
+    expect(attempts).toBe(2)
+    expect(screen.getByTestId('save-status')).toHaveTextContent('Saved')
+  })
+
+  it('retries a failed save at once on "Retry now"', async () => {
+    handlers()
+    let fail = true
+    server.use(
+      http.post('http://localhost:8000/tokens/replace', () =>
+        fail ? HttpResponse.json({ message: 'boom' }, { status: 500 }) : HttpResponse.json([]),
+      ),
+    )
+    renderWorkspace()
+    const { editor } = await editorRoot()
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' again')
+    await screen.findByRole('alert', {}, { timeout: 3000 })
+
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: 'Retry now' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(screen.getByTestId('save-status')).toHaveTextContent('Saved')
+  })
+
+  it('offers a reload, not a retry, when the server rejects an edit', async () => {
+    handlers()
+    server.use(
+      http.post('http://localhost:8000/tokens/replace', () =>
+        HttpResponse.json({ message: 'bad range' }, { status: 422 }),
+      ),
+    )
+    renderWorkspace()
+    const { editor } = await editorRoot()
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' again')
+
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(
+      'Reload the transcript',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Reload transcript' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(editor.state.doc.textContent).not.toContain('again')
+  })
+
+  it('reloads the transcript from the server when a paragraph split fails', async () => {
+    handlers()
+    let transcriptGets = 0
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'GET' && request.url.endsWith(`/transcripts/${TRANSCRIPT_ID}`))
+        transcriptGets++
+    })
+    server.use(
+      http.post('http://localhost:8000/segments/:segmentId/split', () =>
+        HttpResponse.json({ message: 'boom' }, { status: 500 }),
+      ),
+    )
+    renderWorkspace()
+    const root = await editorRoot()
+    // Cursor before "world", then Enter.
+    root.editor.commands.setTextSelection(7)
+    fireEvent.keyDown(root, { key: 'Enter' })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'the transcript was reloaded from the server',
+    )
+    expect(transcriptGets).toBe(2)
+    expect(root.editor.state.doc.childCount).toBe(1)
+  })
+
+  it('reverts a highlight the server refuses and says so', async () => {
+    handlers()
+    server.use(
+      http.patch('http://localhost:8000/tokens/:tokenId/highlight', () =>
+        HttpResponse.json({ message: 'boom' }, { status: 500 }),
+      ),
+    )
+    renderWorkspace()
+    const { editor } = await editorRoot()
+    editor.commands.setTextSelection({ from: 1, to: 6 })
+    await userEvent.click(await screen.findByRole('button', { name: 'Highlight' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("couldn't be highlighted")
+    expect(
+      isHighlighted(
+        document.querySelector('[data-token-id="00000000-0000-0000-0000-0000000000k1"]'),
+      ),
+    ).toBe(false)
+  })
+
+  it('clears a failed save once the text is undone, unblocking structural edits', async () => {
+    handlers()
+    server.use(
+      http.post('http://localhost:8000/tokens/replace', () =>
+        HttpResponse.json({ message: 'boom' }, { status: 500 }),
+      ),
+    )
+    renderWorkspace()
+    const { editor } = await editorRoot()
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' again')
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toBeInTheDocument()
+
+    editor.commands.undo()
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument(), {
+      timeout: 3000,
+    })
+    expect(screen.getByTestId('save-status')).toHaveTextContent('Saved')
+  })
+
+  it('locks editing and asks for a page reload when the server cannot be reached', async () => {
+    handlers()
+    server.use(
+      http.post('http://localhost:8000/segments/:segmentId/split', () =>
+        HttpResponse.json({ message: 'boom' }, { status: 500 }),
+      ),
+    )
+    renderWorkspace()
+    const root = await editorRoot()
+    // Every later transcript fetch fails.
+    server.use(
+      http.get(`http://localhost:8000/transcripts/${TRANSCRIPT_ID}`, () =>
+        HttpResponse.json({ message: 'down' }, { status: 503 }),
+      ),
+    )
+    root.editor.commands.setTextSelection(7)
+    fireEvent.keyDown(root, { key: 'Enter' })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Reload the page')
+    expect(screen.getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
+    expect(root.editor.isEditable).toBe(false)
+  })
+
+  it('restores each word’s own highlight when a highlight is refused', async () => {
+    handlers()
+    server.use(
+      http.get(`http://localhost:8000/transcripts/${TRANSCRIPT_ID}`, () =>
+        HttpResponse.json({
+          id: TRANSCRIPT_ID,
+          video_id: VIDEO_ID,
+          language: 'en',
+          type: 'original',
+          created_at: '2026-01-01T00:00:00Z',
+          segments: [
+            {
+              id: '00000000-0000-0000-0000-0000000000g1',
+              speaker_id: SPEAKER_ID,
+              starts_paragraph: false,
+              tokens: [
+                {
+                  id: '00000000-0000-0000-0000-0000000000k1',
+                  segment_id: '00000000-0000-0000-0000-0000000000g1',
+                  original_text: 'Hello',
+                  edited_text: null,
+                  text: 'Hello',
+                  start_time: 0,
+                  end_time: 1,
+                  is_highlighted: true,
+                },
+                {
+                  id: '00000000-0000-0000-0000-0000000000k2',
+                  segment_id: '00000000-0000-0000-0000-0000000000g1',
+                  original_text: 'world',
+                  edited_text: null,
+                  text: 'world',
+                  start_time: 1,
+                  end_time: 2,
+                  is_highlighted: false,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+      http.patch('http://localhost:8000/tokens/:tokenId/highlight', () =>
+        HttpResponse.json({ message: 'boom' }, { status: 500 }),
+      ),
+    )
+    renderWorkspace()
+    const { editor } = await editorRoot()
+    // "Hello" is highlighted, "world" isn't: the button highlights both.
+    editor.commands.setTextSelection({ from: 1, to: 12 })
+    await userEvent.click(await screen.findByRole('button', { name: 'Highlight' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent("couldn't be highlighted")
+    const word = (id: string) => document.querySelector(`[data-token-id="${id}"]`)
+    expect(isHighlighted(word('00000000-0000-0000-0000-0000000000k1'))).toBe(true)
+    expect(isHighlighted(word('00000000-0000-0000-0000-0000000000k2'))).toBe(false)
   })
 
   it('shows an error state if the video fails to load', async () => {

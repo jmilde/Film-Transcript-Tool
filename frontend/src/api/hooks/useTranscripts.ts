@@ -85,11 +85,16 @@ export interface SegmentSplit {
  * off the range's edges where they fall inside a segment, then reassign every
  * segment the range now covers. Sequential requests (each split depends on the
  * previous one's result) — not atomic, but every step leaves a valid
- * transcript. `layout` must be current. Returns the splits made.
+ * transcript. `layout` must be current. Returns the splits made. Takes the
+ * segment calls so a caller can wrap them (e.g. to patch a cache).
  */
 export async function reassignRangeSpeaker(
   layout: SegmentLayout,
   input: { startTokenId: string; endTokenId: string; speakerId: string | null },
+  segmentApi: { split: typeof splitSegment; update: typeof updateSegment } = {
+    split: splitSegment,
+    update: updateSegment,
+  },
 ): Promise<SegmentSplit[]> {
   const segments = layout.segments
   const splits: SegmentSplit[] = []
@@ -101,7 +106,7 @@ export async function reassignRangeSpeaker(
 
   let startSegmentId = segments[si].id
   if (segments[si].tokens[0].id !== input.startTokenId) {
-    const [, tail] = await splitSegment(startSegmentId, input.startTokenId)
+    const [, tail] = await segmentApi.split(startSegmentId, input.startTokenId)
     splits.push({ atTokenId: input.startTokenId, from: startSegmentId, to: tail.id })
     startSegmentId = tail.id
   }
@@ -111,7 +116,7 @@ export async function reassignRangeSpeaker(
   const endAt = endTokens.findIndex((t) => t.id === input.endTokenId)
   if (endAt < endTokens.length - 1) {
     const after = endTokens[endAt + 1].id
-    const [, tail] = await splitSegment(endSegmentId, after)
+    const [, tail] = await segmentApi.split(endSegmentId, after)
     splits.push({ atTokenId: after, from: endSegmentId, to: tail.id })
   }
 
@@ -121,7 +126,7 @@ export async function reassignRangeSpeaker(
     ...(ei > si ? [endSegmentId] : []),
   ]
   for (const segmentId of covered) {
-    await updateSegment(segmentId, { speaker_id: input.speakerId })
+    await segmentApi.update(segmentId, { speaker_id: input.speakerId })
   }
   return splits
 }

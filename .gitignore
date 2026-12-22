@@ -214,6 +214,7 @@ secrets_manager_dumps
 # the data from local storage
 backend/storage
 
-# claude code folder
-.claude/
+# claude code folder (project skills are shared)
+.claude/*
+!.claude/skills/
 .playwright-mcp/
