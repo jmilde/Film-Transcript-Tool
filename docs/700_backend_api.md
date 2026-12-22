@@ -566,6 +566,9 @@ write, so overlapping requests serialize rather than corrupt a token, but
 none of them are rejected for a stale client-side read — there is no version
 field on the token response or on these requests.
 
+Every token response (here and in transcript reads) includes
+`timing_source`: `source`, `estimated` or `manual` (`docs/400_database.md`).
+
 ## Update Token
 
 ```
@@ -669,7 +672,9 @@ Replaces the visible words from `start_token_id` to `end_token_id`
 (inclusive, transcript order, may span segments) with `text`, touching only
 what changed (`docs/500_transcript_model.md` §8.8): unchanged words keep their
 tokens and timing, same-count changes are edited in place, other changes
-replace just that run. Empty `text` deletes the range. Returns the range's
+replace just that run. New words get `estimated` timing (§8.8, "Timing of
+typed words"). Empty `text` deletes the range; a range whose words are all
+deleted already takes the new words in their place. Returns the range's
 visible tokens afterwards, in order. `400 TOKEN_RANGE_INVALID` if the end comes
 before the start or the tokens are in different transcripts.
 

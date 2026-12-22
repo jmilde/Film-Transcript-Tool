@@ -284,6 +284,7 @@ def test_replace_range_across_segments(
     assert [t["text"] for t in resp.json()] == ["there,", "how"]
     # Same word count: both edited in place, keeping their ids.
     assert [t["id"] for t in resp.json()] == [str(first[1].id), str(second[0].id)]
+    assert [t["timing_source"] for t in resp.json()] == ["source", "source"]
     assert _transcript_texts(auth_client, transcript) == ["Hello", "there,", "how", "are", "you?"]
 
 

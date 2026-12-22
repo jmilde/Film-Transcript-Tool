@@ -33,6 +33,7 @@ function token(id: string, segmentId: string, extra: Partial<Token> = {}): Token
     text: id,
     start_time: 0,
     end_time: 1,
+    timing_source: 'source',
     is_highlighted: false,
     ...extra,
   }

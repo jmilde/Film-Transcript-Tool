@@ -33,6 +33,7 @@ async function mockReplace(input: ReplaceRangeInput): Promise<Token[]> {
         text: word,
         start_time: 0,
         end_time: 0.3,
+        timing_source: 'estimated',
         is_highlighted: false,
       }
     })

@@ -1618,6 +1618,17 @@ export interface components {
             /** Color */
             color?: string | null;
         };
+        /**
+         * TimingSource
+         * @description Where a token's start/end times come from.
+         *
+         *     ``source`` timing was measured by the transcription provider (or derived
+         *     by the pipeline, e.g. translation). ``estimated`` timing was guessed for
+         *     words a user typed; it is re-estimated on later edits. ``manual`` timing
+         *     was set by a user and, like ``source``, is never re-estimated.
+         * @enum {string}
+         */
+        TimingSource: "source" | "estimated" | "manual";
         /** TokenEdit */
         TokenEdit: {
             /** Edited Text */
@@ -1680,6 +1691,7 @@ export interface components {
             start_time: number;
             /** End Time */
             end_time: number;
+            timing_source: components["schemas"]["TimingSource"];
             /** Is Highlighted */
             is_highlighted: boolean;
         };

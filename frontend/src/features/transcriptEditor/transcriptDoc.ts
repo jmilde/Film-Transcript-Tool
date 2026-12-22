@@ -62,6 +62,7 @@ export function tokensContent(tokens: Token[]): JSONContent[] {
             end: token.end_time,
             segmentId: token.segment_id,
             highlighted: token.is_highlighted,
+            estimated: token.timing_source === 'estimated',
           },
         },
       ],

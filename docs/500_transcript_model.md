@@ -386,7 +386,8 @@ Process:
 1. Original token is marked deleted.
 2. New tokens are created.
 
-If exact timing is unavailable, timestamps are interpolated.
+If exact timing is unavailable, timestamps are interpolated, and the new
+tokens' timing is marked `estimated`.
 
 Example:
 
@@ -482,13 +483,34 @@ touched:
   each token gets the new text as `edited_text` (§8.1), timing unchanged.
   Typing a word back to its original text clears the edit.
 - A run with a different number of words is replaced: the old tokens are
-  soft-deleted and new tokens are created, spread evenly over the old run's
-  time span (like §8.3/§8.4).
-- Inserted words that replace nothing get the gap between their neighbours,
-  or zero length if there is none. Removed words are soft-deleted (§8.2).
+  soft-deleted and new tokens are created.
+- Inserted words that replace nothing become new tokens. Removed words are
+  soft-deleted (§8.2).
 
 New tokens belong to the segment of the first word they replace (or of the
-word they follow). Replacing a range with empty text deletes it.
+word they follow). Replacing a range with empty text deletes it. A range
+whose words are all deleted already (a paragraph the user emptied) takes the
+new words in their place, so an emptied paragraph can be typed into again.
+
+## Timing of typed words
+
+New tokens have `estimated` timing (`docs/400_database.md`). After every
+replace, each run of consecutive estimated tokens in the range is estimated
+again as a whole, so text typed over several saves is timed as one run:
+
+1. The run's window lies between the words around it: the end of the
+   previous visible word and the start of the next, which may be in another
+   paragraph. Words outside the range are never moved. If the neighbours
+   overlap (crosstalk), the window is empty and the run has zero length.
+2. If deleted words with non-estimated timing lie inside the window, the run
+   is placed where they were spoken: from the first one's start to the last
+   one's end, extended up to a typical speaking pace (about 15 characters a
+   second) if the new words need longer, but never past the window.
+3. Otherwise the run takes the time a typical speaker would need, capped by
+   the window: right before the next word if it was typed at the start of
+   the range in front of its words, otherwise right after the previous word.
+
+Within its span, each word gets a share proportional to its length.
 
 ---
 

@@ -11,6 +11,7 @@ from app.models.folder import Folder
 from app.models.membership import MembershipRole, ProjectMembership
 from app.models.project import Project
 from app.models.transcript import (
+    TimingSource,
     Transcript,
     TranscriptSegment,
     TranscriptToken,
@@ -160,6 +161,7 @@ def test_merge_tokens_same_segment(db_session: Session, user: User) -> None:
     assert merged.edited_text is None
     assert merged.segment_id == first.segment_id
     assert merged.is_deleted is False
+    assert merged.timing_source == TimingSource.SOURCE
     assert merged.created_by == user.id
     # Originals are soft-deleted, not removed.
     assert first.is_deleted is True
@@ -205,6 +207,7 @@ def test_split_token_interpolates_timestamps(db_session: Session, user: User) ->
     assert parts[1].end_time == pytest.approx(1.9)
     assert all(p.segment_id == token.segment_id for p in parts)
     assert all(p.edited_text is None for p in parts)
+    assert all(p.timing_source == TimingSource.ESTIMATED for p in parts)
     # Original is soft-deleted, replacements ordered after their neighbours.
     assert token.is_deleted is True
     remaining = _segment_tokens(db_session, transcript, 1)

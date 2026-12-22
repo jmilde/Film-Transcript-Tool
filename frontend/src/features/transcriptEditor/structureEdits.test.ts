@@ -25,6 +25,7 @@ function token(id: string, segmentId: string) {
     text: id,
     start_time: 0,
     end_time: 1,
+    timing_source: 'source' as const,
     is_highlighted: false,
   }
 }
