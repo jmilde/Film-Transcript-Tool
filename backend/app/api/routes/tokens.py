@@ -12,7 +12,7 @@ from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.models.transcript import TranscriptToken
 from app.models.user import User
-from app.schemas.token import TokenEdit, TokenHighlightUpdate, TokenSplitRequest
+from app.schemas.token import TokenEdit, TokenHighlightUpdate, TokenSplitRequest, TokenTimingUpdate
 from app.schemas.transcript import TokenRead
 from app.services.reembed import schedule_reembed
 from app.services.tokens import (
@@ -21,6 +21,7 @@ from app.services.tokens import (
     merge_tokens,
     replace_range,
     set_token_highlight,
+    set_token_timing,
     split_token,
 )
 
@@ -66,6 +67,22 @@ def update_token_highlight(
     db.commit()
     db.refresh(token)
     return _token_read(token)
+
+
+@router.patch("/tokens/{token_id}/timing", response_model=list[TokenRead])
+def update_token_timing(
+    payload: TokenTimingUpdate,
+    token: TranscriptToken = Depends(require_token_access),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[TokenRead]:
+    """Set a token's timing by hand; returns it plus the re-estimated typed
+    words around it, in order."""
+    tokens = set_token_timing(db, token, payload.start_time, payload.end_time, user_id=user.id)
+    db.commit()
+    for changed in tokens:
+        db.refresh(changed)
+    return [_token_read(changed) for changed in tokens]
 
 
 @router.delete("/tokens/{token_id}", response_model=TokenRead)

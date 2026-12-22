@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+import pytest
 from app.models.folder import Folder
 from app.models.membership import MembershipRole, ProjectMembership
 from app.models.project import Project
@@ -325,5 +326,52 @@ def test_replace_range_viewer_forbidden(
         "/tokens/replace",
         json={"start_token_id": str(first[0].id), "end_token_id": str(first[1].id), "text": "x"},
     )
+
+    assert resp.status_code == 403
+
+
+def test_set_token_timing(auth_client: TestClient, db_session: Session, user: User) -> None:
+    transcript = _seed(db_session, user)
+    there = _segment_tokens(db_session, transcript, 0)[1]
+
+    resp = auth_client.patch(f"/tokens/{there.id}/timing", json={"start_time": 0.5})
+
+    assert resp.status_code == 200
+    [body] = resp.json()
+    assert body["id"] == str(there.id)
+    assert (body["start_time"], body["end_time"]) == pytest.approx((0.5, 0.9))
+    assert body["timing_source"] == "manual"
+
+
+def test_set_token_timing_end_before_start_400(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    there = _segment_tokens(db_session, transcript, 0)[1]
+
+    resp = auth_client.patch(
+        f"/tokens/{there.id}/timing", json={"start_time": 2.0, "end_time": 1.0}
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "TOKEN_TIMING_INVALID"
+
+
+def test_set_token_timing_viewer_forbidden(
+    app_client: Callable[[User], TestClient],
+    db_session: Session,
+    user: User,
+    other_user: User,
+) -> None:
+    transcript = _seed(db_session, user)
+    db_session.add(
+        ProjectMembership(
+            project_id=transcript.project_id, user_id=other_user.id, role=MembershipRole.VIEWER
+        )
+    )
+    db_session.flush()
+    there = _segment_tokens(db_session, transcript, 0)[1]
+
+    resp = app_client(other_user).patch(f"/tokens/{there.id}/timing", json={"start_time": 0.5})
 
     assert resp.status_code == 403

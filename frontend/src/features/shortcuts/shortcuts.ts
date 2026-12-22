@@ -51,6 +51,14 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     shortcuts: [
       { combos: [['⌘/Ctrl', 'S']], description: 'Save' },
       { combos: [['Delete']], description: 'Delete the selected words' },
+      {
+        combos: [['Alt', 'I']],
+        description: 'Set the selected word’s start to the playhead',
+      },
+      {
+        combos: [['Alt', 'O']],
+        description: 'Set the selected word’s end to the playhead',
+      },
     ],
   },
   {

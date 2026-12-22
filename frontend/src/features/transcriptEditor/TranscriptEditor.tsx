@@ -6,6 +6,8 @@ import { Node as PMNode } from '@tiptap/pm/model'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import type { Transaction } from '@tiptap/pm/state'
 import {
+  ArrowLeftToLine as SetStartIcon,
+  ArrowRightToLine as SetEndIcon,
   ChevronDown as ChevronDownIcon,
   ChevronUp as ChevronUpIcon,
   X as CloseIcon,
@@ -17,7 +19,7 @@ import {
   Search as SearchIcon,
   UserRound as SpeakerIcon,
 } from 'lucide-react'
-import { setTokenHighlight } from '../../api/hooks/useTokens'
+import { setTokenHighlight, setTokenTiming } from '../../api/hooks/useTokens'
 import { ApiError } from '../../api/client'
 import { Button } from '../../components/ui/Button'
 import type { Speaker } from '../../api/hooks/useSpeakers'
@@ -115,6 +117,11 @@ interface TranscriptEditorProps {
   segmentApi?: SegmentApi
   /** `PATCH /tokens/{id}/highlight`; injectable like `replaceRange`. */
   setHighlight?: (tokenId: string, isHighlighted: boolean) => Promise<unknown>
+  /** `PATCH /tokens/{id}/timing`; injectable like `replaceRange`. */
+  setTiming?: typeof setTokenTiming
+  /** The exact playhead, read when a word's timing is set from it. Defaults
+   * to `currentTime`, which only updates a few times a second. */
+  getPlayhead?: () => number
 }
 
 type Status = 'saved' | 'saving' | 'working' | 'error'
@@ -125,6 +132,8 @@ type Status = 'saved' | 'saving' | 'working' | 'error'
 type Problem =
   /** Some words of a highlight didn't save; those were reverted. */
   | { kind: 'highlight' }
+  /** Setting a word's timing from the playhead didn't save. */
+  | { kind: 'timing' }
   /** A paragraph/speaker change failed part-way, so the document was rebuilt
    * from the server to match what was actually stored. */
   | { kind: 'reloaded' }
@@ -179,6 +188,8 @@ export function TranscriptEditor({
   onSaved,
   segmentApi = REAL_SEGMENT_API,
   setHighlight = setTokenHighlight,
+  setTiming = setTokenTiming,
+  getPlayhead,
 }: TranscriptEditorProps) {
   const [status, setStatus] = useState<Status>('saved')
   const [problem, setProblem] = useState<Problem | null>(null)
@@ -230,6 +241,8 @@ export function TranscriptEditor({
     reloadTranscript,
     segmentApi,
     setHighlight,
+    setTiming,
+    playhead: () => currentTime,
   })
   callbacks.current = {
     replaceRange,
@@ -239,6 +252,8 @@ export function TranscriptEditor({
     reloadTranscript,
     segmentApi,
     setHighlight,
+    setTiming,
+    playhead: getPlayhead ?? (() => currentTime),
   }
   // The last known document, so pending text can still be saved after the
   // editor is destroyed (navigating away within the debounce).
@@ -624,6 +639,17 @@ export function TranscriptEditor({
             return false
           },
         },
+        handleKeyDown(view, event) {
+          // Alt+I / Alt+O set the start / end of the selected (or cursor's)
+          // word to the playhead — "mark in/out" as in editing software.
+          // Matched on the physical key so it works on any keyboard layout.
+          if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return false
+          const edge = event.code === 'KeyI' ? 'start' : event.code === 'KeyO' ? 'end' : null
+          if (!edge || !view.editable) return false
+          event.preventDefault()
+          void timingRef.current(edge)
+          return true
+        },
         handleDoubleClick(view, pos) {
           const token = view.state.doc
             .resolve(pos)
@@ -949,6 +975,61 @@ export function TranscriptEditor({
     if (results.some((r) => r.status === 'rejected')) setProblem({ kind: 'highlight' })
   }
 
+  /** Updates the listed words' timing marks wherever the words are now. */
+  function applyTimings(tokens: Token[]) {
+    const editor = editorRef.current
+    if (!editor || editor.isDestroyed) return
+    const byId = new Map(tokens.map((t) => [t.id, t]))
+    const tokenType = editor.schema.marks.token
+    const tr = editor.state.tr
+    for (const w of wordRanges(editor.state.doc)) {
+      const token = byId.get(w.id)
+      if (!token) continue
+      const mark = editor.state.doc.nodeAt(w.from)?.marks.find((m) => m.type === tokenType)
+      if (!mark) continue
+      tr.removeMark(w.from, w.to, tokenType)
+      tr.addMark(
+        w.from,
+        w.to,
+        tokenType.create({
+          ...mark.attrs,
+          start: token.start_time,
+          end: token.end_time,
+          estimated: token.timing_source === 'estimated',
+        }),
+      )
+    }
+    tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true).setMeta(REINDEX_META, true)
+    editor.view.dispatch(tr)
+  }
+
+  /** Sets the start of the selection's first word (or the end of its last)
+   * to the playhead; with no selection, of the word at the cursor. The
+   * server also re-estimates the typed words around it. */
+  async function setTimingAtPlayhead(edge: 'start' | 'end') {
+    const time = callbacks.current.playhead()
+    if (!(await saveAll())) return
+    const editor = editorRef.current
+    if (!editor) return
+    const { from, to, empty } = editor.state.selection
+    const words = empty
+      ? wordRanges(editor.state.doc).filter((w) => w.from <= from && from <= w.to)
+      : wordsIn(editor, from, to)
+    const word = edge === 'start' ? words[0] : words[words.length - 1]
+    if (!word) return
+    try {
+      const tokens = await callbacks.current.setTiming(
+        word.id,
+        edge === 'start' ? { start_time: time } : { end_time: time },
+      )
+      applyTimings(tokens)
+    } catch {
+      setProblem({ kind: 'timing' })
+    }
+  }
+  const timingRef = useRef(setTimingAtPlayhead)
+  timingRef.current = setTimingAtPlayhead
+
   function clearSelection() {
     const editor = editorRef.current
     if (!editor) return
@@ -1009,6 +1090,18 @@ export function TranscriptEditor({
               })
               clearSelection()
             }),
+        },
+        {
+          id: 'set-start',
+          icon: SetStartIcon,
+          label: 'Start at playhead (Alt+I)',
+          onClick: () => void setTimingAtPlayhead('start'),
+        },
+        {
+          id: 'set-end',
+          icon: SetEndIcon,
+          label: 'End at playhead (Alt+O)',
+          onClick: () => void setTimingAtPlayhead('end'),
         },
       )
       if (speakers && speakers.length > 0) {
@@ -1264,6 +1357,9 @@ function EditorAlert({
     action = { label: 'Reload transcript', onClick: onReload }
   } else if (problem?.kind === 'reloaded') {
     message = "That change couldn't be completed, so the transcript was reloaded from the server."
+    action = { label: 'Dismiss', onClick: onDismiss }
+  } else if (problem?.kind === 'timing') {
+    message = "The word's timing couldn't be saved, so it was left as it was."
     action = { label: 'Dismiss', onClick: onDismiss }
   } else if (problem?.kind === 'highlight') {
     message = "Some words couldn't be highlighted, so they were left as they were."

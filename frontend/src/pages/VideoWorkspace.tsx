@@ -196,6 +196,8 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
         replaceRange={pane.writes.replaceRange}
         segmentApi={pane.writes.segmentApi}
         setHighlight={pane.writes.setHighlight}
+        setTiming={pane.writes.setTiming}
+        getPlayhead={() => videoRef.current?.currentTime ?? currentTime}
         reloadTranscript={async () => (await pane.refetch({ throwOnError: true })).data}
         onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', t.id] })}
       />

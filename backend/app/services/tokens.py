@@ -541,3 +541,67 @@ def replace_range(
         )
         session.flush()
     return result
+
+
+class TokenTimingInvalidError(BadRequestError):
+    """Raised when a timing update would end before it starts, or is negative."""
+
+    code = "TOKEN_TIMING_INVALID"
+
+
+def _estimated_run(
+    session: Session, token: TranscriptToken, *, after: bool
+) -> tuple[list[TranscriptToken], TranscriptToken | None]:
+    """The visible estimated tokens directly before (or after) ``token``, in
+    transcript order, and the first non-estimated token beyond them."""
+    run: list[TranscriptToken] = []
+    current = _neighbour(session, token, after=after)
+    while current is not None and current.timing_source == TimingSource.ESTIMATED:
+        run.append(current)
+        current = _neighbour(session, current, after=after)
+    return (run if after else run[::-1]), current
+
+
+def set_token_timing(
+    session: Session,
+    token: TranscriptToken,
+    start_time: float | None,
+    end_time: float | None,
+    *,
+    user_id: uuid.UUID,
+) -> list[TranscriptToken]:
+    """Set a token's start and/or end time by hand (e.g. from the playhead).
+
+    Setting only one edge moves the token, keeping its duration. The token's
+    timing becomes ``manual``, and the runs of estimated tokens directly
+    before and after it are re-estimated against the new time, so fixing one
+    word per sentence is enough to pull the typed words around it into
+    place. Returns every token whose timing may have changed, in order.
+    """
+    locked = _lock(session, token.id)
+    duration = locked.end_time - locked.start_time
+    if start_time is not None and end_time is not None:
+        start, end = start_time, end_time
+    elif start_time is not None:
+        start, end = start_time, start_time + duration
+    elif end_time is not None:
+        start, end = end_time - duration, end_time
+    else:
+        raise TokenTimingInvalidError("Give a start time, an end time, or both")
+    start = max(start, 0.0)
+    if end < start:
+        raise TokenTimingInvalidError("A token cannot end before it starts")
+
+    locked.start_time = start
+    locked.end_time = end
+    locked.timing_source = TimingSource.MANUAL
+    locked.updated_by = user_id
+
+    before_run, before = _estimated_run(session, locked, after=False)
+    after_run, after = _estimated_run(session, locked, after=True)
+    tokens = [*before_run, locked, *after_run]
+    _estimate_timing(session, tokens, before, after)
+    for changed in (*before_run, *after_run):
+        changed.updated_by = user_id
+    session.flush()
+    return tokens
