@@ -88,7 +88,46 @@ Any other edit that would add or remove a paragraph (deleting a selection
 across paragraphs, pasting several lines) is rejected; pasted line breaks
 become spaces.
 
+## 2c. Keeping the transcript cache current, and failed writes
+
+The editor builds its document from the cached transcript (`['transcript',
+id]`) only when it mounts. Moving between the single- and dual-pane layouts,
+or leaving the video and coming back, remounts it. So every write the server
+confirms is folded into that cache from its own response, with no refetch
+(`useTranscriptWrites`, `transcriptCache.ts`):
+
+- a text save replaces the paragraph's token range with the returned tokens;
+- a highlight swaps in the returned token;
+- a split moves the tokens from the split word on into the new segment, and
+  a segment update copies its speaker and paragraph flag.
+
+If the cache doesn't contain what a write refers to, that write falls back to
+a refetch. Tests rebuild the patched cache as a document and compare it with
+the editor's local mirror after each operation.
+
+The document is the optimistic layer: typing, and highlights (which are
+reverted word by word if refused), show at once. The cache follows only what
+the server confirmed, because new words have no token ids until it answers.
+
+A failed write shows a banner above the transcript:
+
+- **Text save fails** (network, server or session error): the text stays,
+  and the save retries automatically after 1s, 2s, 4s… (capped at 30s), and
+  at once when the browser comes back online. **Retry now** skips the wait.
+  The banner disappears by itself once the save goes through. When the
+  server rejects the edit itself (another 4xx), there is no retry:
+  **Reload transcript** rebuilds from the server and drops the unsaved text.
+  Actions that need saved token ids stop until the save succeeds.
+- **Structural change fails:** it may have half-applied (a range speaker
+  change is several requests), and text was saved first. So the document is
+  rebuilt from the server, and the banner says so.
+- **Rebuild fails too:** editing locks and the banner offers a page reload.
+
 ## 2b. Overlays
+
+- **Highlights** are drawn as one band per run of consecutive highlighted
+  words in a paragraph, spaces included (a decoration, not a class on each
+  word's mark).
 
 - **Selection popup** (TipTap `BubbleMenu`, same `SelectionToolbar` as the
   viewer): play selection, copy, highlight, comment, add to document, change

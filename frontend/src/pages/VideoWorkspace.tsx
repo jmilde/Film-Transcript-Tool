@@ -16,7 +16,8 @@ import { VideoPlayer } from '../features/player/VideoPlayer'
 import { Waveform } from '../features/player/Waveform'
 import { TranscriptPlaceholder } from '../features/transcript/TranscriptPlaceholder'
 import { TranscriptEditor } from '../features/transcriptEditor/TranscriptEditor'
-import { postReplaceRange } from '../api/hooks/useTokens'
+import { useTranscriptWrites } from '../features/transcriptEditor/useTranscriptWrites'
+import type { TranscriptWrites } from '../features/transcriptEditor/useTranscriptWrites'
 import { CommentsPanel } from '../features/comments/CommentsPanel'
 import { TranslationControl } from '../features/translation/TranslationControl'
 import { ExportControl } from '../features/export/ExportControl'
@@ -101,6 +102,9 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     refetch: refetchSecondTranscript,
   } = useTranscript(secondTranscriptId)
   const { data: secondComments } = useComments(secondTranscriptId)
+  // Editor writes that keep each transcript's cached copy current.
+  const writes = useTranscriptWrites(transcriptId)
+  const secondWrites = useTranscriptWrites(secondTranscriptId)
 
   function seek(seconds: number) {
     if (videoRef.current) videoRef.current.currentTime = seconds
@@ -173,7 +177,8 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     transcript: Transcript | undefined
     comments: Comment[] | undefined
     isLoading: boolean
-    refetch: () => Promise<{ data?: Transcript }>
+    refetch: (options: { throwOnError: boolean }) => Promise<{ data?: Transcript }>
+    writes: TranscriptWrites
   }) {
     const t = pane.transcript
     return t && t.segments.length > 0 ? (
@@ -188,8 +193,10 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
         onSeekToken={seek}
         onPlayFrom={playFrom}
         onPlaySelection={playSelection}
-        replaceRange={postReplaceRange}
-        reloadTranscript={async () => (await pane.refetch()).data}
+        replaceRange={pane.writes.replaceRange}
+        segmentApi={pane.writes.segmentApi}
+        setHighlight={pane.writes.setHighlight}
+        reloadTranscript={async () => (await pane.refetch({ throwOnError: true })).data}
         onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', t.id] })}
       />
     ) : (
@@ -201,6 +208,7 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
     comments,
     isLoading: transcriptLoading,
     refetch: refetchTranscript,
+    writes,
   })
 
   const src = media ? proxyUrl(videoId, media.token) : undefined
@@ -275,6 +283,7 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
                     comments: secondComments,
                     isLoading: secondTranscriptLoading,
                     refetch: refetchSecondTranscript,
+                    writes: secondWrites,
                   })}
                 </div>
               </Panel>

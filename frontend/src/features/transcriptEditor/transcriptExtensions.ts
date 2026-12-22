@@ -38,7 +38,9 @@ export const TranscriptParagraph = Node.create({
 /** A word's link to its server token: id, timing, segment, highlight flag.
  * Inclusive, so typing inside or at the end of a word stays under its mark —
  * the server re-diffs the paragraph on save anyway, so the mark only needs to
- * be close enough for playback highlighting and double-click-to-play. */
+ * be close enough for playback highlighting and double-click-to-play. The
+ * highlight flag isn't drawn here: `Highlights` draws runs of highlighted
+ * words as one band, spaces included. */
 export const TokenMark = Mark.create({
   name: 'token',
   inclusive: true,
@@ -48,10 +50,7 @@ export const TokenMark = Mark.create({
       start: { default: 0, renderHTML: () => ({}) },
       end: { default: 0, renderHTML: () => ({}) },
       segmentId: { default: null, renderHTML: () => ({}) },
-      highlighted: {
-        default: false,
-        renderHTML: (a) => (a.highlighted ? { class: 'rounded bg-highlight-subtle' } : {}),
-      },
+      highlighted: { default: false, renderHTML: () => ({}) },
     }
   },
   parseHTML: () => [{ tag: 'span[data-token-id]' }],
@@ -343,6 +342,63 @@ export const ChunkTimecodes = Extension.create({
   },
 })
 
+export const highlightsKey = new PluginKey<DecorationSet>('highlights')
+
+/** One inline decoration per run of consecutive highlighted words in a
+ * paragraph, so the spaces between them are highlighted too. */
+function buildHighlights(doc: PMNode): DecorationSet {
+  const decorations: Decoration[] = []
+  let run: { from: number; to: number; paragraph: number } | null = null
+  const close = () => {
+    if (run) {
+      decorations.push(
+        Decoration.inline(run.from, run.to, {
+          class: 'bg-highlight-subtle',
+          'data-highlight': '',
+        }),
+      )
+    }
+    run = null
+  }
+  for (const word of wordRanges(doc)) {
+    const mark = doc.nodeAt(word.from)?.marks.find((m) => m.type.name === 'token')
+    if (!mark?.attrs.highlighted) {
+      close()
+      continue
+    }
+    const paragraph = doc.resolve(word.from).index(0)
+    if (run && run.paragraph === paragraph) run.to = word.to
+    else {
+      close()
+      run = { from: word.from, to: word.to, paragraph }
+    }
+  }
+  close()
+  return DecorationSet.create(doc, decorations)
+}
+
+/** Draws the user's highlights (the token mark's `highlighted` flag).
+ * Rebuilt on `REINDEX_META`, which every highlight change, save and
+ * structural edit carries; shifted while typing. */
+export const Highlights = Extension.create({
+  name: 'highlights',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: highlightsKey,
+        state: {
+          init: (_, state) => buildHighlights(state.doc),
+          apply: (tr, value, _old, state) => {
+            if (tr.getMeta(REINDEX_META)) return buildHighlights(state.doc)
+            return tr.docChanged ? value.map(tr.mapping, tr.doc) : value
+          },
+        },
+        props: { decorations: (state) => highlightsKey.getState(state) ?? null },
+      }),
+    ]
+  },
+})
+
 export interface SpeakerOption {
   id: string
   label: string
@@ -533,6 +589,7 @@ export function transcriptExtensions(handlers: { current: StructureHandlers }) {
     }),
     TranscriptParagraph,
     TokenMark,
+    Highlights,
     NowPlaying,
     Overlays,
     ChunkTimecodes,

@@ -3,7 +3,8 @@ import type { Token } from './useTranscripts'
 
 /**
  * Plain token calls for the transcript editor, which keeps its own optimistic
- * state (the document being typed into) rather than a query-cache mirror.
+ * state (the document being typed into). `useTranscriptWrites` wraps them to
+ * fold each result into the cached transcript.
  */
 
 /** `POST /tokens/replace`: replace a token range's text, keeping unchanged
