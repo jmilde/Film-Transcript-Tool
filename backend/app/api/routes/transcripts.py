@@ -106,6 +106,7 @@ def get_transcript(
                         else token.original_text,
                         start_time=token.start_time,
                         end_time=token.end_time,
+                        timing_source=token.timing_source,
                         is_highlighted=token.is_highlighted,
                     )
                     for token in tokens_by_segment.get(segment.id, [])

@@ -3,7 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.transcript import TranscriptType
+from app.models.transcript import TimingSource, TranscriptType
 
 
 class TranscriptSummary(BaseModel):
@@ -25,6 +25,8 @@ class TokenRead(BaseModel):
     text: str
     start_time: float
     end_time: float
+    # "source" (provider), "estimated" (guessed for typed words) or "manual".
+    timing_source: TimingSource
     is_highlighted: bool
 
 

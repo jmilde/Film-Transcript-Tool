@@ -32,6 +32,7 @@ function stateOf(paragraphs: string[][]) {
         text: w.replace('*', ''),
         start_time: i,
         end_time: i + 1,
+        timing_source: 'source' as const,
         is_highlighted: w.endsWith('*'),
       })),
     })),

@@ -12,6 +12,7 @@ function token(id: string, segmentId: string) {
     text: id,
     start_time: 0,
     end_time: 1,
+    timing_source: 'source' as const,
     is_highlighted: false,
   }
 }
@@ -51,7 +52,7 @@ describe('transcriptDoc', () => {
     const mark = (id: string, segmentId: string) => [
       {
         type: 'token',
-        attrs: { id, start: 0, end: 1, segmentId, highlighted: false },
+        attrs: { id, start: 0, end: 1, segmentId, highlighted: false, estimated: false },
       },
     ]
     expect(first.content).toEqual([

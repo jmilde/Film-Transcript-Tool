@@ -32,6 +32,7 @@ export function makeSyntheticTranscript(tokenCount: number): Transcript {
       text: word,
       start_time: i * 0.4,
       end_time: i * 0.4 + 0.35,
+      timing_source: 'source',
       is_highlighted: false,
     })
   }

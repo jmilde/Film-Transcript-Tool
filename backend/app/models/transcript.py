@@ -15,6 +15,20 @@ class TranscriptType(enum.StrEnum):
     TRANSLATION = "translation"
 
 
+class TimingSource(enum.StrEnum):
+    """Where a token's start/end times come from.
+
+    ``source`` timing was measured by the transcription provider (or derived
+    by the pipeline, e.g. translation). ``estimated`` timing was guessed for
+    words a user typed; it is re-estimated on later edits. ``manual`` timing
+    was set by a user and, like ``source``, is never re-estimated.
+    """
+
+    SOURCE = "source"
+    ESTIMATED = "estimated"
+    MANUAL = "manual"
+
+
 class Transcript(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """One language version of a video's spoken content.
 
@@ -105,6 +119,11 @@ class TranscriptToken(Base, UUIDPrimaryKeyMixin, TimestampMixin, OwnedMixin):
     edited_text: Mapped[str | None]
     start_time: Mapped[float]
     end_time: Mapped[float]
+    timing_source: Mapped[TimingSource] = mapped_column(
+        Enum(TimingSource, native_enum=False, values_callable=lambda e: [m.value for m in e]),
+        default=TimingSource.SOURCE,
+        server_default=TimingSource.SOURCE.value,
+    )
     is_deleted: Mapped[bool] = mapped_column(default=False)
     # Highlighting is purely a display flag — unlike edited_text/is_deleted it
     # carries no editorial meaning and never affects search_vector or export.

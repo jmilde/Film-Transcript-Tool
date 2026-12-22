@@ -396,6 +396,8 @@ start_time
 
 end_time
 
+timing_source
+
 is_deleted
 
 created_by
@@ -406,6 +408,14 @@ updated_by
 
 updated_at
 ```
+
+`timing_source` says where `start_time`/`end_time` come from:
+
+- `source` — measured by the transcription provider, or derived by the
+  pipeline (e.g. translation). The default.
+- `estimated` — guessed for words a user typed (see
+  `docs/500_transcript_model.md` §8.8); re-estimated on later edits.
+- `manual` — set by a user; never re-estimated.
 
 ---
 

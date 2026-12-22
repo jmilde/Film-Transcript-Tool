@@ -140,6 +140,8 @@ function handlers(myRole: 'owner' | 'editor' | 'viewer' = 'editor') {
                 text: 'world',
                 start_time: 1,
                 end_time: 2,
+                // Typed by a user, so its timing is only a guess.
+                timing_source: 'estimated',
               },
             ],
           },
@@ -638,6 +640,16 @@ describe('VideoWorkspace', () => {
         document.querySelector('[data-token-id="00000000-0000-0000-0000-0000000000k1"]'),
       ),
     ).toBe(false)
+  })
+
+  it('marks words whose timing is only estimated', async () => {
+    handlers()
+    renderWorkspace()
+    await editorRoot()
+
+    const word = (id: string) => document.querySelector(`[data-token-id="${id}"]`)
+    expect(word('00000000-0000-0000-0000-0000000000k2')).toHaveAttribute('data-estimated')
+    expect(word('00000000-0000-0000-0000-0000000000k1')).not.toHaveAttribute('data-estimated')
   })
 
   it('clears a failed save once the text is undone, unblocking structural edits', async () => {

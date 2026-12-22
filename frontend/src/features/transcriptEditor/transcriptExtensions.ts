@@ -35,7 +35,8 @@ export const TranscriptParagraph = Node.create({
   ],
 })
 
-/** A word's link to its server token: id, timing, segment, highlight flag.
+/** A word's link to its server token: id, timing (and whether it is only
+ * estimated, drawn as a dotted underline), segment, highlight flag.
  * Inclusive, so typing inside or at the end of a word stays under its mark —
  * the server re-diffs the paragraph on save anyway, so the mark only needs to
  * be close enough for playback highlighting and double-click-to-play. The
@@ -51,6 +52,17 @@ export const TokenMark = Mark.create({
       end: { default: 0, renderHTML: () => ({}) },
       segmentId: { default: null, renderHTML: () => ({}) },
       highlighted: { default: false, renderHTML: () => ({}) },
+      estimated: {
+        default: false,
+        renderHTML: (a) =>
+          a.estimated
+            ? {
+                'data-estimated': '',
+                title: 'Estimated timing',
+                class: 'underline decoration-dotted decoration-text-muted underline-offset-4',
+              }
+            : {},
+      },
     }
   },
   parseHTML: () => [{ tag: 'span[data-token-id]' }],

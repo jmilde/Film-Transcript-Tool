@@ -23,7 +23,7 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.errors import BadRequestError
-from app.models.transcript import TranscriptSegment, TranscriptToken
+from app.models.transcript import TimingSource, TranscriptSegment, TranscriptToken
 
 
 class TokenMergeInvalidSegmentError(BadRequestError):
@@ -128,6 +128,10 @@ def merge_tokens(
         edited_text=None,
         start_time=ordered[0].start_time,
         end_time=ordered[-1].end_time,
+        # The merged span is as reliable as the least reliable part.
+        timing_source=TimingSource.ESTIMATED
+        if any(t.timing_source == TimingSource.ESTIMATED for t in ordered)
+        else TimingSource.SOURCE,
         is_deleted=False,
         # Take the first original's slot so surrounding order is preserved.
         position=ordered[0].position,
@@ -180,6 +184,8 @@ def split_token(
             edited_text=None,
             start_time=start + span * index / count,
             end_time=start + span * (index + 1) / count,
+            # An even split is a guess at where each part was spoken.
+            timing_source=TimingSource.ESTIMATED,
             is_deleted=False,
             position=lower + (upper - lower) * Decimal(index) / Decimal(count),
             created_by=user_id,
@@ -268,6 +274,149 @@ def _positions_before(session: Session, anchor: TranscriptToken, count: int) -> 
     return [lower + step * (i + 1) for i in range(count)]
 
 
+# A typical speaking rate for estimating typed words with no other timing
+# hint: ~15 characters (each word plus one space) per second, about
+# 150 words per minute.
+SECONDS_PER_CHAR = 1 / 15
+
+
+def _neighbour(session: Session, token: TranscriptToken, *, after: bool) -> TranscriptToken | None:
+    """The visible token directly before (or after) ``token`` in transcript
+    order, in any segment."""
+    segment = session.get(TranscriptSegment, token.segment_id)
+    assert segment is not None
+    key = tuple_(TranscriptSegment.position, TranscriptToken.position)
+    here = (segment.position, token.position)
+    order = (
+        (TranscriptSegment.position, TranscriptToken.position)
+        if after
+        else (TranscriptSegment.position.desc(), TranscriptToken.position.desc())
+    )
+    return session.execute(
+        select(TranscriptToken)
+        .join(TranscriptSegment, TranscriptSegment.id == TranscriptToken.segment_id)
+        .where(
+            TranscriptToken.transcript_id == token.transcript_id,
+            TranscriptToken.is_deleted.is_(False),
+            key > here if after else key < here,
+        )
+        .order_by(*order)
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+def _deleted_speech(
+    session: Session, transcript_id: uuid.UUID, lo: float, hi: float | None
+) -> tuple[float, float] | None:
+    """The time span of deleted words with real timing inside ``[lo, hi]``.
+
+    When a user deletes words and types new ones in their place, the deleted
+    words show where the new ones were spoken. Deleted words with estimated
+    timing are ignored — they carry earlier guesses, not evidence.
+    """
+    conditions = [
+        TranscriptToken.transcript_id == transcript_id,
+        TranscriptToken.is_deleted.is_(True),
+        TranscriptToken.timing_source != TimingSource.ESTIMATED,
+        TranscriptToken.start_time >= lo,
+    ]
+    if hi is not None:
+        conditions.append(TranscriptToken.end_time <= hi)
+    first, last = session.execute(
+        select(func.min(TranscriptToken.start_time), func.max(TranscriptToken.end_time)).where(
+            *conditions
+        )
+    ).one()
+    return None if first is None else (first, last)
+
+
+def _spread(run: Sequence[TranscriptToken], start: float, end: float) -> None:
+    """Lay ``run`` over ``[start, end]``, each word's share by its length."""
+    weights = [len(_display(t)) + 1 for t in run]
+    total = sum(weights)
+    span = end - start
+    done = 0
+    for token, weight in zip(run, weights, strict=True):
+        token.start_time = start + span * done / total
+        done += weight
+        token.end_time = start + span * done / total
+
+
+def _estimate_timing(
+    session: Session,
+    tokens: Sequence[TranscriptToken],
+    before: TranscriptToken | None,
+    after: TranscriptToken | None,
+) -> None:
+    """Re-estimate every run of ``estimated`` tokens in ``tokens``.
+
+    ``tokens`` are a range's visible tokens in order; ``before``/``after`` are
+    the visible tokens just outside it. Each run of estimated tokens sits in
+    the window between the tokens around it (whatever their timing source),
+    so an edit never moves words outside the range. Inside the window, a run
+    goes where the deleted words it replaced were spoken; failing that, it
+    takes the time a typical speaker would need, next to the paragraph's
+    words it is typed beside. Re-estimating the whole run on every save means
+    text typed over several saves is spread as one run, not stacked.
+    """
+    i = 0
+    while i < len(tokens):
+        if tokens[i].timing_source != TimingSource.ESTIMATED:
+            i += 1
+            continue
+        j = i
+        while j < len(tokens) and tokens[j].timing_source == TimingSource.ESTIMATED:
+            j += 1
+        run = tokens[i:j]
+        prev = tokens[i - 1] if i > 0 else before
+        nxt = tokens[j] if j < len(tokens) else after
+        lo = prev.end_time if prev is not None else 0.0
+        # Overlapping neighbours (crosstalk) leave an empty window, never a
+        # negative one, so timing stays in order.
+        hi = max(nxt.start_time, lo) if nxt is not None else None
+
+        needed = sum(len(_display(t)) + 1 for t in run) * SECONDS_PER_CHAR
+        speech = _deleted_speech(session, run[0].transcript_id, lo, hi)
+        if speech is not None:
+            # Where the deleted words were. If they were fewer than the new
+            # ones, grow to a speaker's pace: later first, then earlier, never
+            # past the window.
+            start, end = speech
+            short = needed - (end - start)
+            if short > 0:
+                end = start + needed if hi is None else min(start + needed, hi)
+                start = max(lo, start - (needed - (end - start)))
+        else:
+            length = needed if hi is None else min(needed, hi - lo)
+            # Typed at the start of the range in front of its words (or at the
+            # very start of the transcript): sit right before what follows.
+            # Otherwise right after what precedes.
+            ends_at_next = hi is not None and (prev is None or (i == 0 and j < len(tokens)))
+            start = hi - length if ends_at_next and hi is not None else lo
+            end = start + length
+        _spread(run, start, end)
+        i = j
+
+
+def _range_ids(session: Session, start: TranscriptToken, end: TranscriptToken) -> list[uuid.UUID]:
+    """Ids of every token from ``start`` to ``end``, deleted ones included."""
+    start_segment = session.get(TranscriptSegment, start.segment_id)
+    end_segment = session.get(TranscriptSegment, end.segment_id)
+    assert start_segment is not None and end_segment is not None
+    key = tuple_(TranscriptSegment.position, TranscriptToken.position)
+    return list(
+        session.execute(
+            select(TranscriptToken.id)
+            .join(TranscriptSegment, TranscriptSegment.id == TranscriptToken.segment_id)
+            .where(
+                TranscriptToken.transcript_id == start.transcript_id,
+                key >= (start_segment.position, start.position),
+                key <= (end_segment.position, end.position),
+            )
+        ).scalars()
+    )
+
+
 def replace_range(
     session: Session,
     start: TranscriptToken,
@@ -284,45 +433,51 @@ def replace_range(
     - a run of changed words with the same count is edited in place
       (``edited_text``, like a single-token edit — timing kept);
     - a run with a different count soft-deletes the old tokens and creates
-      new ones spread evenly over the old run's time span;
-    - pure insertions get the gap between their neighbours (zero-length if
-      there is none); pure deletions are soft deletes.
+      new ones; pure insertions create new ones; pure deletions are soft
+      deletes.
+
+    New tokens get ``estimated`` timing, and every run of estimated tokens in
+    the range is re-estimated afterwards (see ``_estimate_timing``).
 
     New tokens join the segment of the first word they replace (or of the word
     they follow), so the range may span segments. An empty ``text`` deletes
-    the whole range. Returns the range's visible tokens afterwards, in order.
+    the whole range. A range whose words are all deleted already (a paragraph
+    the user emptied) takes the new words in place of them. Returns the
+    range's visible tokens afterwards, in order.
     """
     if start.transcript_id != end.transcript_id:
         raise TokenRangeInvalidError("Range tokens belong to different transcripts")
     old = _visible_range(session, start, end)
-    if not old:
-        raise TokenRangeInvalidError("The range is empty or its end comes before its start")
-
     new_words = text.split()
-    result: list[TranscriptToken] = []
+    if not old:
+        range_ids = _range_ids(session, start, end)
+        if not range_ids:
+            raise TokenRangeInvalidError("The range is empty or its end comes before its start")
+        if not new_words:
+            return []
 
     def create(
         words: list[str],
         anchor: TranscriptToken,
         positions: list[Decimal],
-        start_t: float,
-        end_t: float,
         highlighted: bool,
     ) -> list[TranscriptToken]:
-        span = end_t - start_t
         created = []
-        for i, word in enumerate(words):
+        for word, position in zip(words, positions, strict=True):
+            # Placeholder timing at the anchor; _estimate_timing sets the
+            # real estimate once the whole range is known.
             token = TranscriptToken(
                 transcript_id=anchor.transcript_id,
                 segment_id=anchor.segment_id,
                 project_id=anchor.project_id,
                 original_text=word,
                 edited_text=None,
-                start_time=start_t + span * i / len(words),
-                end_time=start_t + span * (i + 1) / len(words),
+                start_time=anchor.start_time,
+                end_time=anchor.start_time,
+                timing_source=TimingSource.ESTIMATED,
                 is_deleted=False,
                 is_highlighted=highlighted,
-                position=positions[i],
+                position=position,
                 created_by=user_id,
                 updated_by=user_id,
             )
@@ -330,8 +485,21 @@ def replace_range(
             created.append(token)
         return created
 
+    # Looked up before inserting: words typed at the range's edges land
+    # outside start..end and would otherwise be found as the neighbours.
+    before_range = _neighbour(session, start, after=False)
+    after_range = _neighbour(session, end, after=True)
+
+    result: list[TranscriptToken] = []
+    if not old:
+        result = create(
+            new_words,
+            start,
+            _positions_after(session, start, len(new_words), set(range_ids)),
+            False,
+        )
     matcher = difflib.SequenceMatcher(None, [_display(t) for t in old], new_words, autojunk=False)
-    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+    for op, i1, i2, j1, j2 in matcher.get_opcodes() if old else []:
         run, words = old[i1:i2], new_words[j1:j2]
         if op == "equal":
             result.extend(run)
@@ -351,33 +519,25 @@ def replace_range(
                         words,
                         anchor,
                         _positions_after(session, anchor, len(words), {t.id for t in run}),
-                        run[0].start_time,
-                        run[-1].end_time,
                         any(t.is_highlighted for t in run),
                     )
                 )
         else:  # insert: between old[i1 - 1] and old[i1]
             if i1 > 0:
                 before = old[i1 - 1]
-                gap_end = old[i1].start_time if i1 < len(old) else before.end_time
-                created = create(
-                    words,
-                    before,
-                    _positions_after(session, before, len(words), set()),
-                    before.end_time,
-                    max(gap_end, before.end_time),
-                    False,
-                )
+                positions = _positions_after(session, before, len(words), set())
+                result.extend(create(words, before, positions, False))
             else:
                 after = old[0]
-                created = create(
-                    words,
-                    after,
-                    _positions_before(session, after, len(words)),
-                    after.start_time,
-                    after.start_time,
-                    False,
-                )
-            result.extend(created)
+                positions = _positions_before(session, after, len(words))
+                result.extend(create(words, after, positions, False))
     session.flush()
+    if result:
+        _estimate_timing(
+            session,
+            result,
+            before_range,
+            after_range,
+        )
+        session.flush()
     return result
