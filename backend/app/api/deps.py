@@ -22,7 +22,11 @@ from app.models.speaker import Speaker
 from app.models.transcript import Transcript, TranscriptSegment, TranscriptToken
 from app.models.user import User
 from app.models.video import Video
-from app.schemas.token import TokenMergeRequest, TokenRangeReplaceRequest
+from app.schemas.token import (
+    TokenMergeRequest,
+    TokenRangeHighlightRequest,
+    TokenRangeReplaceRequest,
+)
 from app.schemas.transcript import SegmentMergeRequest
 from app.storage.base import Storage
 from app.storage.factory import get_local_storage
@@ -317,6 +321,34 @@ def require_range_replace_context(
         raise ForbiddenError("Tokens belong to different projects")
     _require_membership(db, start.project_id, user.id, min_role=MembershipRole.EDITOR)
     return RangeReplaceContext(start=start, end=end, text=payload.text)
+
+
+@dataclass
+class RangeHighlightContext:
+    """Resolved, authorized inputs for a token range highlight."""
+
+    start: TranscriptToken
+    end: TranscriptToken
+    is_highlighted: bool
+
+
+def require_range_highlight_context(
+    payload: TokenRangeHighlightRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> RangeHighlightContext:
+    """Load both range-end tokens and require EDITOR on their project.
+
+    Sole consumer of the request body, like ``require_range_replace_context``.
+    """
+    start = db.get(TranscriptToken, payload.start_token_id)
+    end = db.get(TranscriptToken, payload.end_token_id)
+    if start is None or end is None:
+        raise NotFoundError("Token not found")
+    if start.project_id != end.project_id:
+        raise ForbiddenError("Tokens belong to different projects")
+    _require_membership(db, start.project_id, user.id, min_role=MembershipRole.EDITOR)
+    return RangeHighlightContext(start=start, end=end, is_highlighted=payload.is_highlighted)
 
 
 @dataclass

@@ -3,8 +3,10 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     MergeContext,
+    RangeHighlightContext,
     RangeReplaceContext,
     require_merge_context,
+    require_range_highlight_context,
     require_range_replace_context,
     require_token_access,
 )
@@ -20,6 +22,7 @@ from app.services.tokens import (
     edit_token,
     merge_tokens,
     replace_range,
+    set_range_highlight,
     set_token_highlight,
     set_token_timing,
     split_token,
@@ -109,6 +112,20 @@ def merge(
     db.commit()
     db.refresh(replacement)
     return _token_read(replacement)
+
+
+@router.post("/tokens/highlight", response_model=list[TokenRead])
+def highlight_range(
+    context: RangeHighlightContext = Depends(require_range_highlight_context),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[TokenRead]:
+    """Highlight (or clear) a whole token range in one atomic request."""
+    tokens = set_range_highlight(
+        db, context.start, context.end, context.is_highlighted, user_id=user.id
+    )
+    db.commit()
+    return [_token_read(token) for token in tokens]
 
 
 @router.post("/tokens/replace", response_model=list[TokenRead])

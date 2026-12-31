@@ -543,6 +543,32 @@ def replace_range(
     return result
 
 
+def set_range_highlight(
+    session: Session,
+    start: TranscriptToken,
+    end: TranscriptToken,
+    is_highlighted: bool,
+    *,
+    user_id: uuid.UUID,
+) -> list[TranscriptToken]:
+    """Set the highlight flag on every visible token from ``start`` to ``end``.
+
+    One statement's worth of locks in transcript order (as ``replace_range``
+    takes them), so it is all-or-nothing and can't deadlock against a
+    replace over the same words. Returns the range's visible tokens.
+    """
+    if start.transcript_id != end.transcript_id:
+        raise TokenRangeInvalidError("Range tokens belong to different transcripts")
+    tokens = _visible_range(session, start, end)
+    if not tokens:
+        raise TokenRangeInvalidError("The range is empty or its end comes before its start")
+    for token in tokens:
+        token.is_highlighted = is_highlighted
+        token.updated_by = user_id
+    session.flush()
+    return tokens
+
+
 class TokenTimingInvalidError(BadRequestError):
     """Raised when a timing update would end before it starts, or is negative."""
 

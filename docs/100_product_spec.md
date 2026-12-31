@@ -23,6 +23,7 @@ The application MUST allow users to:
 - Automatically generate transcripts.
 - Automatically detect speakers.
 - Rename detected speakers.
+- Add speakers the detection missed.
 - Edit transcripts.
 - Search transcripts.
 - Leave comments on transcript ranges.
@@ -135,6 +136,9 @@ Speakers belong to the video rather than individual transcripts.
 Users MUST be able to rename speakers.
 
 Renaming a speaker MUST update every transcript belonging to the same video.
+
+Users MUST be able to add a speaker the detection missed, credit transcript
+passages to them, and rename them like a detected speaker.
 
 ---
 

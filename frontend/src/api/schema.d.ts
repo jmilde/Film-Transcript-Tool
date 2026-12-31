@@ -474,7 +474,11 @@ export interface paths {
         /** List Speakers */
         get: operations["list_speakers_videos__video_id__speakers_get"];
         put?: never;
-        post?: never;
+        /**
+         * Create Speaker
+         * @description Add a speaker the transcription's speaker detection missed.
+         */
+        post: operations["create_speaker_videos__video_id__speakers_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -565,6 +569,26 @@ export interface paths {
         put?: never;
         /** Merge */
         post: operations["merge_tokens_merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tokens/highlight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Highlight Range
+         * @description Highlight (or clear) a whole token range in one atomic request.
+         */
+        post: operations["highlight_range_tokens_highlight_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1613,6 +1637,11 @@ export interface components {
             /** Starts Paragraph */
             starts_paragraph?: boolean | null;
         };
+        /** SpeakerCreate */
+        SpeakerCreate: {
+            /** Name */
+            name?: string | null;
+        };
         /** SpeakerRead */
         SpeakerRead: {
             /**
@@ -1674,6 +1703,21 @@ export interface components {
             tokens: components["schemas"]["TokenMergeItem"][];
             /** Text */
             text: string;
+        };
+        /** TokenRangeHighlightRequest */
+        TokenRangeHighlightRequest: {
+            /**
+             * Start Token Id
+             * Format: uuid
+             */
+            start_token_id: string;
+            /**
+             * End Token Id
+             * Format: uuid
+             */
+            end_token_id: string;
+            /** Is Highlighted */
+            is_highlighted: boolean;
         };
         /** TokenRangeReplaceRequest */
         TokenRangeReplaceRequest: {
@@ -2908,6 +2952,41 @@ export interface operations {
             };
         };
     };
+    create_speaker_videos__video_id__speakers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                video_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeakerCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeakerRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_speaker_speakers__speaker_id__patch: {
         parameters: {
             query?: never;
@@ -3099,6 +3178,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    highlight_range_tokens_highlight_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenRangeHighlightRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenRead"][];
                 };
             };
             /** @description Validation Error */

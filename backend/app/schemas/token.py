@@ -35,6 +35,13 @@ class TokenRangeReplaceRequest(BaseModel):
     text: str
 
 
+class TokenRangeHighlightRequest(BaseModel):
+    # Inclusive range in transcript order; may span segments.
+    start_token_id: uuid.UUID
+    end_token_id: uuid.UUID
+    is_highlighted: bool
+
+
 class TokenSplitPiece(BaseModel):
     text: str
 

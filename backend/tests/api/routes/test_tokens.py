@@ -375,3 +375,91 @@ def test_set_token_timing_viewer_forbidden(
     resp = app_client(other_user).patch(f"/tokens/{there.id}/timing", json={"start_time": 0.5})
 
     assert resp.status_code == 403
+
+
+def _highlights(client: TestClient, transcript: Transcript) -> list[bool]:
+    body = client.get(f"/transcripts/{transcript.id}").json()
+    return [t["is_highlighted"] for seg in body["segments"] for t in seg["tokens"]]
+
+
+def test_highlight_range_across_segments(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+    second = _segment_tokens(db_session, transcript, 1)
+    # A deleted word inside the range stays as it is.
+    auth_client.delete(f"/tokens/{second[0].id}")
+
+    resp = auth_client.post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[1].id),
+            "end_token_id": str(second[1].id),
+            "is_highlighted": True,
+        },
+    )
+
+    assert resp.status_code == 200
+    assert [t["id"] for t in resp.json()] == [str(first[1].id), str(second[1].id)]
+    assert all(t["is_highlighted"] for t in resp.json())
+    # "Hello" [there, ×how] are you? — only the visible range changed.
+    assert _highlights(auth_client, transcript) == [False, True, True, False]
+
+    clear = auth_client.post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[0].id),
+            "end_token_id": str(second[2].id),
+            "is_highlighted": False,
+        },
+    )
+    assert clear.status_code == 200
+    assert _highlights(auth_client, transcript) == [False, False, False, False]
+
+
+def test_highlight_range_end_before_start_400(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+
+    resp = auth_client.post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[1].id),
+            "end_token_id": str(first[0].id),
+            "is_highlighted": True,
+        },
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "TOKEN_RANGE_INVALID"
+    assert _highlights(auth_client, transcript) == [False, False, False, False, False]
+
+
+def test_highlight_range_viewer_forbidden(
+    app_client: Callable[[User], TestClient],
+    db_session: Session,
+    user: User,
+    other_user: User,
+) -> None:
+    transcript = _seed(db_session, user)
+    db_session.add(
+        ProjectMembership(
+            project_id=transcript.project_id, user_id=other_user.id, role=MembershipRole.VIEWER
+        )
+    )
+    db_session.flush()
+    first = _segment_tokens(db_session, transcript, 0)
+
+    resp = app_client(other_user).post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[0].id),
+            "end_token_id": str(first[1].id),
+            "is_highlighted": True,
+        },
+    )
+
+    assert resp.status_code == 403
