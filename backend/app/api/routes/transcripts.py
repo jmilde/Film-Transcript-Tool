@@ -31,7 +31,7 @@ from app.schemas.transcript import (
     TranslationCreate,
     TranslationResponse,
 )
-from app.services.reembed import schedule_reembed
+from app.services.reembed import enqueue_reembed, schedule_reembed
 from app.services.segments import merge_segments, split_segment
 
 router = APIRouter(tags=["transcripts"])
@@ -161,14 +161,10 @@ def reindex_transcript(
     queue — e.g. right before asking a question you need answered now, or
     after changing the embedding model/config for existing content.
     """
-    job = ProcessingJob(
-        video_id=transcript.video_id,
-        project_id=transcript.project_id,
-        type=JobType.GENERATE_EMBEDDINGS,
-        status=JobStatus.PENDING,
-        result={"transcript_id": str(transcript.id), "force": True},
-    )
-    db.add(job)
+    # Folds into a pending debounced re-embed rather than queueing a second
+    # job beside it; either way the job is due now.
+    job = enqueue_reembed(db, transcript.id, run_after=None)
+    assert job is not None  # the transcript was just loaded
     db.flush()
     db.commit()
     return ReindexResponse(job_id=job.id)

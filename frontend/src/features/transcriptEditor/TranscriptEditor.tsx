@@ -6,6 +6,8 @@ import { Node as PMNode } from '@tiptap/pm/model'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import type { Transaction } from '@tiptap/pm/state'
 import {
+  ArrowLeftToLine as SetStartIcon,
+  ArrowRightToLine as SetEndIcon,
   ChevronDown as ChevronDownIcon,
   ChevronUp as ChevronUpIcon,
   X as CloseIcon,
@@ -17,7 +19,7 @@ import {
   Search as SearchIcon,
   UserRound as SpeakerIcon,
 } from 'lucide-react'
-import { setTokenHighlight } from '../../api/hooks/useTokens'
+import { setRangeHighlight, setTokenTiming } from '../../api/hooks/useTokens'
 import { ApiError } from '../../api/client'
 import { Button } from '../../components/ui/Button'
 import type { Speaker } from '../../api/hooks/useSpeakers'
@@ -40,6 +42,8 @@ import { formatTime } from '../player/format'
 import { speakerLabel } from '../transcript/speakerLabel'
 import { SpeakerBar } from '../transcript/SpeakerBar'
 import { normalizeText, transcriptToDoc } from './transcriptDoc'
+import { fullRange, locateStretch, narrowRange, paragraphWords } from './narrowSave'
+import type { SaveRange } from './narrowSave'
 import {
   joinParagraphs,
   setBlockSpeaker,
@@ -60,6 +64,10 @@ import type { SegmentLayout } from '../../api/hooks/useTranscripts'
 const SAVE_DEBOUNCE_MS = 1000
 const RETRY_BASE_MS = 1000
 const RETRY_MAX_MS = 30_000
+/** Automatic retries of a save the server keeps failing (5xx) before the
+ * editor stops and asks: about a minute at the backoff above. Network
+ * failures (offline, a dropped connection) keep retrying, since they pass. */
+const MAX_SERVER_RETRIES = 6
 const FROM_SERVER = 'transcriptEditorFromServer'
 
 /** The segment endpoints the editor's structural edits use; injectable so the
@@ -113,8 +121,21 @@ interface TranscriptEditorProps {
   /** Runs after each text save the server confirms. */
   onSaved?: () => void
   segmentApi?: SegmentApi
-  /** `PATCH /tokens/{id}/highlight`; injectable like `replaceRange`. */
-  setHighlight?: (tokenId: string, isHighlighted: boolean) => Promise<unknown>
+  /** `POST /tokens/highlight`; injectable like `replaceRange`. */
+  setHighlight?: (input: {
+    startTokenId: string
+    endTokenId: string
+    isHighlighted: boolean
+  }) => Promise<unknown>
+  /** `PATCH /tokens/{id}/timing`; injectable like `replaceRange`. */
+  setTiming?: typeof setTokenTiming
+  /** The exact playhead, read when a word's timing is set from it. Defaults
+   * to `currentTime`, which only updates a few times a second. */
+  getPlayhead?: () => number
+  /** Adds a speaker by hand (`POST /videos/{id}/speakers`) and resolves to
+   * it once `speakers` will include it. Without it, the speaker picker
+   * offers only the existing speakers. */
+  createSpeaker?: (name: string) => Promise<Speaker>
 }
 
 type Status = 'saved' | 'saving' | 'working' | 'error'
@@ -123,20 +144,38 @@ type Status = 'saved' | 'saving' | 'working' | 'error'
  * have their own state (`saveError`), since they clear themselves once the
  * paragraph saves. */
 type Problem =
-  /** Some words of a highlight didn't save; those were reverted. */
+  /** A highlight didn't save; its words were reverted. */
   | { kind: 'highlight' }
+  /** Setting a word's timing from the playhead didn't save. */
+  | { kind: 'timing' }
+  /** A speaker added from the picker couldn't be created. */
+  | { kind: 'speaker' }
   /** A paragraph/speaker change failed part-way, so the document was rebuilt
    * from the server to match what was actually stored. */
   | { kind: 'reloaded' }
   /** A rebuild from the server failed too: editing is locked. */
   | { kind: 'offline' }
 
-/** Whether retrying a failed save can help: not when the server rejected the
- * request itself (validation, a missing token), only for network/server
- * trouble or an expired session. */
-function isRetryable(error: unknown) {
-  if (!(error instanceof ApiError)) return true
-  return error.status >= 500 || [401, 408, 429].includes(error.status)
+/** Why a save failed, which decides what retrying can do:
+ * - `transient`: the network or the session (offline, a timeout, an expired
+ *   token, rate limiting) — retried until it passes;
+ * - `server`: the server failed (5xx) — retried a few times, then the
+ *   editor stops and asks, since retrying the same request may never help;
+ * - `rejected`: the server refused the request itself (validation, a
+ *   missing token) — retrying can't help. */
+type FailureKind = 'transient' | 'server' | 'rejected'
+
+function failureKind(error: unknown): FailureKind {
+  if (!(error instanceof ApiError)) return 'transient'
+  if ([401, 408, 429].includes(error.status)) return 'transient'
+  return error.status >= 500 ? 'server' : 'rejected'
+}
+
+/** The text-save banner's state: `retryable` unless the server rejected an
+ * edit; `stalled` once automatic retries of a server failure have stopped. */
+interface SaveError {
+  retryable: boolean
+  stalled: boolean
 }
 
 interface SelectionInfo {
@@ -156,9 +195,11 @@ function wordsIn(editor: Editor, from: number, to: number): WordRange[] {
  *
  * Text: the user types freely; ~1s after typing stops, each paragraph whose
  * text differs from what the server last confirmed is saved as one
- * range-replace bounded by its first/last token ids. The server diffs old vs
- * new words, so unchanged words keep their tokens and timing. Responses only
- * re-apply token marks, never text, so the cursor doesn't move.
+ * range-replace over just its changed words, bounded by an unchanged word on
+ * each side (see `narrowSave.ts`; the whole paragraph when no anchor can be
+ * trusted). The server diffs old vs new words, so unchanged words keep their
+ * tokens and timing. Responses only re-apply token marks, never text, so the
+ * cursor doesn't move.
  *
  * Structure: Enter, joining paragraphs, and speaker changes first save any
  * pending text, then call the segment endpoints, then rebuild the document
@@ -178,19 +219,28 @@ export function TranscriptEditor({
   reloadTranscript,
   onSaved,
   segmentApi = REAL_SEGMENT_API,
-  setHighlight = setTokenHighlight,
+  setHighlight = setRangeHighlight,
+  setTiming = setTokenTiming,
+  getPlayhead,
+  createSpeaker,
 }: TranscriptEditorProps) {
   const [status, setStatus] = useState<Status>('saved')
   const [problem, setProblem] = useState<Problem | null>(null)
-  // Paragraph keys whose last save failed, and whether any of those failures
-  // could succeed on a retry.
-  const failed = useRef(new Map<string, boolean>())
-  const [saveError, setSaveError] = useState<{ retryable: boolean } | null>(null)
+  // Paragraph keys whose last save failed, and why.
+  const failed = useRef(new Map<string, FailureKind>())
+  const [saveError, setSaveError] = useState<SaveError | null>(null)
   function syncSaveError() {
     const failures = [...failed.current.values()]
-    setSaveError(failures.length ? { retryable: failures.every(Boolean) } : null)
-    if (failures.some(Boolean)) scheduleRetry()
-    else if (failures.length === 0) cancelRetry(true)
+    if (failures.length === 0) {
+      cancelRetry(true)
+      setSaveError(null)
+      return
+    }
+    const retryable = !failures.includes('rejected')
+    const stalled =
+      retryable && failures.includes('server') && retryAttempt.current >= MAX_SERVER_RETRIES
+    if (retryable && !stalled) scheduleRetry()
+    setSaveError({ retryable, stalled })
   }
 
   // Automatic retries for saves that failed for a reason that can pass
@@ -219,6 +269,10 @@ export function TranscriptEditor({
     void saveAll()
   }
   const pending = useRef(new Map<string, Promise<void>>())
+  // Paragraph keys whose token marks may be stale (a save response arrived
+  // after the words it covered were typed over), so their next save sends
+  // the whole paragraph rather than trusting a mark as an anchor.
+  const needsFullSave = useRef(new Set<string>())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorRef = useRef<Editor | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -230,6 +284,8 @@ export function TranscriptEditor({
     reloadTranscript,
     segmentApi,
     setHighlight,
+    setTiming,
+    playhead: () => currentTime,
   })
   callbacks.current = {
     replaceRange,
@@ -239,6 +295,8 @@ export function TranscriptEditor({
     reloadTranscript,
     segmentApi,
     setHighlight,
+    setTiming,
+    playhead: getPlayhead ?? (() => currentTime),
   }
   // The last known document, so pending text can still be saved after the
   // editor is destroyed (navigating away within the debounce).
@@ -279,16 +337,27 @@ export function TranscriptEditor({
     doc.forEach((node) => {
       const { key, firstTokenId, lastTokenId, savedText } = node.attrs as Record<string, string>
       const text = normalizeText(node.textContent)
-      if (text === savedText || pending.current.has(key) || !firstTokenId || !lastTokenId) return
+      if (!needsSave(node) || pending.current.has(key) || !firstTokenId || !lastTokenId) return
       setStatus('saving')
+      // Only the changed stretch, unless this paragraph's marks can't be
+      // trusted to name the right anchor tokens (see `reconcile`).
+      const words = paragraphWords(node)
+      const bounds = { firstTokenId, lastTokenId }
+      const range = needsFullSave.current.has(key)
+        ? fullRange(words, bounds)
+        : narrowRange(words, savedText ? savedText.split(' ') : [], bounds)
       const request = callbacks.current
-        .replaceRange({ startTokenId: firstTokenId, endTokenId: lastTokenId, text })
+        .replaceRange({
+          startTokenId: range.startTokenId,
+          endTokenId: range.endTokenId,
+          text: range.text,
+        })
         .then((tokens) => {
           failed.current.delete(key)
-          reconcile(key, text, tokens)
+          reconcile(key, text, range, tokens)
         })
         .catch((error: unknown) => {
-          failed.current.set(key, isRetryable(error))
+          failed.current.set(key, failureKind(error))
         })
         .finally(() => {
           pending.current.delete(key)
@@ -302,6 +371,16 @@ export function TranscriptEditor({
     })
   }
 
+  /** Whether a paragraph has something to save: text the server hasn't
+   * confirmed, or marks that may be stale (a whole-paragraph save is due,
+   * even if the text went back to what the server has). */
+  function needsSave(node: PMNode) {
+    return (
+      normalizeText(node.textContent) !== node.attrs.savedText ||
+      needsFullSave.current.has(node.attrs.key as string)
+    )
+  }
+
   /** A failed paragraph that is no longer dirty (undone back to the saved
    * text) or no longer exists has nothing left to save: drop its failure so
    * it doesn't block everything that saves first. */
@@ -309,7 +388,7 @@ export function TranscriptEditor({
     if (failed.current.size === 0) return
     const dirty = new Set<string>()
     doc.forEach((node) => {
-      if (normalizeText(node.textContent) !== node.attrs.savedText) dirty.add(node.attrs.key)
+      if (needsSave(node)) dirty.add(node.attrs.key)
     })
     let changed = false
     for (const key of [...failed.current.keys()]) {
@@ -331,8 +410,8 @@ export function TranscriptEditor({
     if (!editor) return false
     let dirty = false
     editor.state.doc.forEach((node) => {
-      const { firstTokenId, lastTokenId, savedText } = node.attrs
-      if (firstTokenId && lastTokenId && normalizeText(node.textContent) !== savedText) dirty = true
+      const { firstTokenId, lastTokenId } = node.attrs
+      if (firstTokenId && lastTokenId && needsSave(node)) dirty = true
     })
     return dirty
   }
@@ -352,8 +431,12 @@ export function TranscriptEditor({
     return false
   }
 
-  /** Folds a save response back in without touching text or selection. */
-  function reconcile(key: string, sent: string, tokens: Token[]) {
+  /** Folds a save response back in without touching text or selection:
+   * the sent stretch's words get the response's token marks, wherever that
+   * stretch is now. If typing meanwhile changed the stretch itself, its marks
+   * can't be matched up, so the paragraph's next save is a whole-paragraph
+   * one (which needs no anchors) — every saved word must end up marked. */
+  function reconcile(key: string, sent: string, range: SaveRange, tokens: Token[]) {
     const editor = editorRef.current
     if (!editor || editor.isDestroyed) return
     const { state } = editor
@@ -365,39 +448,48 @@ export function TranscriptEditor({
     const node = state.doc.child(state.doc.resolve(pos).index())
     const tokenType = state.schema.marks.token
     const tr = state.tr
-    // An emptied paragraph has no visible tokens left; keep its old bounds,
-    // which the server accepts for typing words back into it.
+    // The paragraph's bounding tokens change only if the range reached its
+    // edge. An emptied paragraph has no visible tokens left; keep its old
+    // bounds, which the server accepts for typing words back into it.
     tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,
-      firstTokenId: tokens[0]?.id ?? node.attrs.firstTokenId,
-      lastTokenId: tokens[tokens.length - 1]?.id ?? node.attrs.lastTokenId,
+      firstTokenId: (range.touchesStart && tokens[0]?.id) || node.attrs.firstTokenId,
+      lastTokenId: (range.touchesEnd && tokens[tokens.length - 1]?.id) || node.attrs.lastTokenId,
       savedText: sent,
     })
-    const current = normalizeText(node.textContent)
-    if (current === sent && tokens.length > 0) {
-      const start = pos + 1
-      tr.removeMark(start, start + node.content.size, tokenType)
-      let i = 0
-      for (const match of node.textContent.matchAll(/\S+/g)) {
-        const token = tokens[i++]
-        if (!token) break
-        const from = start + (match.index ?? 0)
-        tr.addMark(
-          from,
-          from + match[0].length,
-          tokenType.create({
-            id: token.id,
-            start: token.start_time,
-            end: token.end_time,
-            segmentId: token.segment_id,
-            highlighted: token.is_highlighted,
-            estimated: token.timing_source === 'estimated',
-          }),
-        )
+    const words = paragraphWords(node)
+    const at = locateStretch(
+      sent ? sent.split(' ') : [],
+      words.map((w) => w.text),
+      range.first,
+      range.last,
+    )
+    const count = range.last - range.first + 1
+    if (at === null || tokens.length !== count) {
+      if (tokens.length > 0) needsFullSave.current.add(key)
+    } else {
+      needsFullSave.current.delete(key)
+      if (count > 0) {
+        const start = pos + 1
+        tr.removeMark(start + words[at].from, start + words[at + count - 1].to, tokenType)
+        tokens.forEach((token, i) => {
+          const word = words[at + i]
+          tr.addMark(
+            start + word.from,
+            start + word.to,
+            tokenType.create({
+              id: token.id,
+              start: token.start_time,
+              end: token.end_time,
+              segmentId: token.segment_id,
+              highlighted: token.is_highlighted,
+              estimated: token.timing_source === 'estimated',
+            }),
+          )
+        })
       }
-    } else if (current !== sent) {
-      schedule()
     }
+    if (normalizeText(node.textContent) !== sent) schedule()
     tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true).setMeta(REINDEX_META, true)
     editor.view.dispatch(tr)
     callbacks.current.onSaved?.()
@@ -623,6 +715,17 @@ export function TranscriptEditor({
             useCommentsStore.getState().hover(null)
             return false
           },
+        },
+        handleKeyDown(view, event) {
+          // Alt+I / Alt+O set the start / end of the selected (or cursor's)
+          // word to the playhead — "mark in/out" as in editing software.
+          // Matched on the physical key so it works on any keyboard layout.
+          if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return false
+          const edge = event.code === 'KeyI' ? 'start' : event.code === 'KeyO' ? 'end' : null
+          if (!edge || !view.editable) return false
+          event.preventDefault()
+          void timingRef.current(edge)
+          return true
         },
         handleDoubleClick(view, pos) {
           const token = view.state.doc
@@ -870,6 +973,9 @@ export function TranscriptEditor({
   })
   const [commentDraft, setCommentDraft] = useState<string | null>(null)
   const [speakerPick, setSpeakerPick] = useState(false)
+  // The name typed for a new speaker, while the picker's "New speaker…"
+  // field is open.
+  const [speakerDraft, setSpeakerDraft] = useState<string | null>(null)
   const createComment = useCreateComment(transcript.id)
   const queueInsert = useDocumentPanelStore((s) => s.queueInsert)
 
@@ -920,8 +1026,9 @@ export function TranscriptEditor({
     editor.view.dispatch(tr)
   }
 
-  /** Optimistic: the words change at once, and any the server refuses go
-   * back to how they were, with a banner saying so. */
+  /** Optimistic: the words change at once, in one request for the whole
+   * selection. The server applies it to every word or to none, so a refusal
+   * puts each word back as it was, with a banner saying so. */
   async function toggleHighlight() {
     const ends = await savedSelectionEnds()
     const editor = editorRef.current
@@ -933,21 +1040,77 @@ export function TranscriptEditor({
         return [w.id, Boolean(mark?.attrs.highlighted)]
       }),
     )
-    markHighlighted(new Map(ends.words.map((w) => [w.id, next])))
-    const results = await Promise.allSettled(
-      ends.words.map((w) => callbacks.current.setHighlight(w.id, next)),
-    )
-    // Re-applied for the accepted words too: a save landing meanwhile
-    // rebuilds marks from its (pre-highlight) response.
-    const settled = new Map(
-      ends.words.map((w, i) => [
-        w.id,
-        results[i].status === 'fulfilled' ? next : before.get(w.id)!,
-      ]),
-    )
-    markHighlighted(settled)
-    if (results.some((r) => r.status === 'rejected')) setProblem({ kind: 'highlight' })
+    const after = new Map(ends.words.map((w) => [w.id, next]))
+    markHighlighted(after)
+    try {
+      await callbacks.current.setHighlight({
+        startTokenId: ends.first.id,
+        endTokenId: ends.last.id,
+        isHighlighted: next,
+      })
+      // Re-applied: a save landing meanwhile rebuilds marks from its
+      // (pre-highlight) response.
+      markHighlighted(after)
+    } catch {
+      markHighlighted(before)
+      setProblem({ kind: 'highlight' })
+    }
   }
+
+  /** Updates the listed words' timing marks wherever the words are now. */
+  function applyTimings(tokens: Token[]) {
+    const editor = editorRef.current
+    if (!editor || editor.isDestroyed) return
+    const byId = new Map(tokens.map((t) => [t.id, t]))
+    const tokenType = editor.schema.marks.token
+    const tr = editor.state.tr
+    for (const w of wordRanges(editor.state.doc)) {
+      const token = byId.get(w.id)
+      if (!token) continue
+      const mark = editor.state.doc.nodeAt(w.from)?.marks.find((m) => m.type === tokenType)
+      if (!mark) continue
+      tr.removeMark(w.from, w.to, tokenType)
+      tr.addMark(
+        w.from,
+        w.to,
+        tokenType.create({
+          ...mark.attrs,
+          start: token.start_time,
+          end: token.end_time,
+          estimated: token.timing_source === 'estimated',
+        }),
+      )
+    }
+    tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true).setMeta(REINDEX_META, true)
+    editor.view.dispatch(tr)
+  }
+
+  /** Sets the start of the selection's first word (or the end of its last)
+   * to the playhead; with no selection, of the word at the cursor. The
+   * server also re-estimates the typed words around it. */
+  async function setTimingAtPlayhead(edge: 'start' | 'end') {
+    const time = callbacks.current.playhead()
+    if (!(await saveAll())) return
+    const editor = editorRef.current
+    if (!editor) return
+    const { from, to, empty } = editor.state.selection
+    const words = empty
+      ? wordRanges(editor.state.doc).filter((w) => w.from <= from && from <= w.to)
+      : wordsIn(editor, from, to)
+    const word = edge === 'start' ? words[0] : words[words.length - 1]
+    if (!word) return
+    try {
+      const tokens = await callbacks.current.setTiming(
+        word.id,
+        edge === 'start' ? { start_time: time } : { end_time: time },
+      )
+      applyTimings(tokens)
+    } catch {
+      setProblem({ kind: 'timing' })
+    }
+  }
+  const timingRef = useRef(setTimingAtPlayhead)
+  timingRef.current = setTimingAtPlayhead
 
   function clearSelection() {
     const editor = editorRef.current
@@ -956,6 +1119,7 @@ export function TranscriptEditor({
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, to)))
     setCommentDraft(null)
     setSpeakerPick(false)
+    setSpeakerDraft(null)
   }
 
   const actions: ToolbarAction[] = []
@@ -1010,8 +1174,20 @@ export function TranscriptEditor({
               clearSelection()
             }),
         },
+        {
+          id: 'set-start',
+          icon: SetStartIcon,
+          label: 'Start at playhead (Alt+I)',
+          onClick: () => void setTimingAtPlayhead('start'),
+        },
+        {
+          id: 'set-end',
+          icon: SetEndIcon,
+          label: 'End at playhead (Alt+O)',
+          onClick: () => void setTimingAtPlayhead('end'),
+        },
       )
-      if (speakers && speakers.length > 0) {
+      if (speakers && (speakers.length > 0 || createSpeaker)) {
         actions.push({
           id: 'change-speaker',
           icon: SpeakerIcon,
@@ -1032,6 +1208,23 @@ export function TranscriptEditor({
       text: commentDraft.trim(),
     })
     clearSelection()
+  }
+
+  /** Creates the speaker named in the picker, then credits the selection to
+   * them — they appear in the speaker bar, renamable like any other. */
+  async function addSpeaker() {
+    const name = speakerDraft?.trim()
+    if (!name || !createSpeaker) return
+    setSpeakerDraft(null)
+    setSpeakerPick(false)
+    let speaker: Speaker
+    try {
+      speaker = await createSpeaker(name)
+    } catch {
+      setProblem({ kind: 'speaker' })
+      return
+    }
+    assignSpeaker(speaker.id)
   }
 
   function assignSpeaker(speakerId: string | null) {
@@ -1139,9 +1332,9 @@ export function TranscriptEditor({
             : status === 'working'
               ? 'Updating…'
               : status === 'error'
-                ? saveError?.retryable
+                ? saveError?.retryable && !saveError.stalled
                   ? 'Not saved, retrying…'
-                  : 'Save failed'
+                  : 'Not saved'
                 : 'Saved'}
         </span>
       </div>
@@ -1179,6 +1372,18 @@ export function TranscriptEditor({
                   inputAccentClass: 'border-warning',
                 }}
               />
+            ) : speakerDraft !== null ? (
+              <SelectionToolbar
+                mode="draft"
+                draft={{
+                  label: 'New speaker:',
+                  value: speakerDraft,
+                  placeholder: 'Name',
+                  onChange: setSpeakerDraft,
+                  onConfirm: () => void addSpeaker(),
+                  onCancel: () => setSpeakerDraft(null),
+                }}
+              />
             ) : speakerPick ? (
               <div
                 role="group"
@@ -1206,6 +1411,15 @@ export function TranscriptEditor({
                 >
                   Unknown speaker
                 </button>
+                {createSpeaker && (
+                  <button
+                    type="button"
+                    onClick={() => setSpeakerDraft('')}
+                    className="rounded-lg border border-border bg-surface px-2 py-1 text-text hover:bg-surface-raised"
+                  >
+                    New speaker…
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSpeakerPick(false)}
@@ -1243,7 +1457,7 @@ function EditorAlert({
   onReload,
   onDismiss,
 }: {
-  saveError: { retryable: boolean } | null
+  saveError: SaveError | null
   problem: Problem | null
   onRetry: () => void
   onReload: () => void
@@ -1254,6 +1468,10 @@ function EditorAlert({
   if (problem?.kind === 'offline') {
     message = "Couldn't load the transcript from the server. Reload the page to continue."
     action = { label: 'Reload page', onClick: () => window.location.reload() }
+  } else if (saveError?.stalled) {
+    message =
+      "The server keeps failing to save your latest edits. They're still here; try again in a moment, and copy them somewhere safe before reloading."
+    action = { label: 'Try again', onClick: onRetry }
   } else if (saveError?.retryable) {
     message =
       "Couldn't save your latest edits. They're still here, and saving will retry automatically."
@@ -1265,8 +1483,14 @@ function EditorAlert({
   } else if (problem?.kind === 'reloaded') {
     message = "That change couldn't be completed, so the transcript was reloaded from the server."
     action = { label: 'Dismiss', onClick: onDismiss }
+  } else if (problem?.kind === 'timing') {
+    message = "The word's timing couldn't be saved, so it was left as it was."
+    action = { label: 'Dismiss', onClick: onDismiss }
+  } else if (problem?.kind === 'speaker') {
+    message = "The new speaker couldn't be added, so the words kept their speaker."
+    action = { label: 'Dismiss', onClick: onDismiss }
   } else if (problem?.kind === 'highlight') {
-    message = "Some words couldn't be highlighted, so they were left as they were."
+    message = "The highlight couldn't be saved, so the words were left as they were."
     action = { label: 'Dismiss', onClick: onDismiss }
   } else {
     return null

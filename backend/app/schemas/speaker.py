@@ -13,6 +13,10 @@ class SpeakerRead(BaseModel):
     color: str | None
 
 
+class SpeakerCreate(BaseModel):
+    name: str | None = None
+
+
 class SpeakerUpdate(BaseModel):
     name: str | None = None
     color: str | None = None

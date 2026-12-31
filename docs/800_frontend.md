@@ -249,10 +249,17 @@ Available actions:
   active document — see §19)
 - change speaker… — credits just the selected words to another speaker,
   splitting segments at the selection's edges when they fall mid-segment
+- start at playhead / end at playhead (Alt+I / Alt+O, matched by physical
+  key so any keyboard layout works; with no selection they apply to the
+  word at the cursor) — sets the first word's start or the last word's end
+  to the exact playhead (`docs/500_transcript_model.md` §8.9)
 
 Editing the selected text is just typing over it; Backspace/Delete removes
 it. Comments are underlined (open / resolved colours); clicking inside one
 selects it in the comments panel, and hovering previews its range.
+
+Words whose timing is only estimated (typed by a user, `timing_source =
+estimated`) get a dotted underline.
 
 ---
 

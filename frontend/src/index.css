@@ -197,7 +197,6 @@
   --animate-scale-in: scale-in 150ms ease-out;
   --animate-scale-out: scale-out 100ms ease-in;
   --animate-slide-down: slide-down 150ms ease-out;
-  --animate-float: float 11s ease-in-out infinite;
 }
 
 @keyframes fade-in {
@@ -244,15 +243,6 @@
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-@keyframes float {
-  0%,
-  100% {
-    transform: translate(0, 0) scale(1);
-  }
-  50% {
-    transform: translate(24px, -18px) scale(1.08);
   }
 }
 

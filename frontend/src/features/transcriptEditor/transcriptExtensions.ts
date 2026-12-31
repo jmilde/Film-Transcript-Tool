@@ -58,7 +58,7 @@ export const TokenMark = Mark.create({
           a.estimated
             ? {
                 'data-estimated': '',
-                title: 'Estimated timing',
+                title: 'Estimated timing: set it with Alt+I / Alt+O at the playhead',
                 class: 'underline decoration-dotted decoration-text-muted underline-offset-4',
               }
             : {},

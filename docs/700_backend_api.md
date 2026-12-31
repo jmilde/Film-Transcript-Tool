@@ -376,6 +376,32 @@ Retries failed processing.
 GET /videos/{video_id}/speakers
 ```
 
+Detected speakers first (by `provider_identifier`), then speakers added by
+hand, oldest first.
+
+---
+
+## Create Speaker
+
+```
+POST /videos/{video_id}/speakers
+```
+
+Adds a speaker by hand — for someone the transcription's speaker detection
+missed, so a segment can be credited to them and they can be named like any
+detected speaker. The new speaker has no `provider_identifier`. Requires
+EDITOR.
+
+Request (`name` optional; a blank name is stored as `null`):
+
+```json
+{
+	"name": "Maria"
+}
+```
+
+Response: the created speaker (`201`).
+
 ---
 
 ## Update Speaker
@@ -612,6 +638,55 @@ Request:
 ```json
 {
 	"is_highlighted": true
+}
+```
+
+---
+
+## Highlight Token Range
+
+```
+POST /tokens/highlight
+```
+
+Sets the highlight flag on every visible (non-deleted) token from
+`start_token_id` to `end_token_id`, inclusive, in transcript order — the range
+may span segments. One request for a whole selection, applied atomically:
+either every token in the range changes or none does. Returns the range's
+visible tokens afterwards, in order. `400 TOKEN_RANGE_INVALID` if the tokens
+belong to different transcripts, or the end comes before the start. Requires
+EDITOR.
+
+Request:
+
+```json
+{
+	"start_token_id": "uuid",
+	"end_token_id": "uuid",
+	"is_highlighted": true
+}
+```
+
+---
+
+## Set Token Timing
+
+```
+PATCH /tokens/{token_id}/timing
+```
+
+Sets a word's start and/or end time by hand, typically to the playhead
+(`docs/500_transcript_model.md` §8.9). Setting one edge alone keeps the
+word's duration. The word's `timing_source` becomes `manual`, and the
+estimated words directly around it are re-estimated. Returns the word and
+those words, in order. `400 TOKEN_TIMING_INVALID` if it would end before it
+starts or neither edge is given.
+
+Request:
+
+```json
+{
+	"start_time": 12.5
 }
 ```
 

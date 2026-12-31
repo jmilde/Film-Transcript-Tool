@@ -3,8 +3,10 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     MergeContext,
+    RangeHighlightContext,
     RangeReplaceContext,
     require_merge_context,
+    require_range_highlight_context,
     require_range_replace_context,
     require_token_access,
 )
@@ -12,7 +14,7 @@ from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.models.transcript import TranscriptToken
 from app.models.user import User
-from app.schemas.token import TokenEdit, TokenHighlightUpdate, TokenSplitRequest
+from app.schemas.token import TokenEdit, TokenHighlightUpdate, TokenSplitRequest, TokenTimingUpdate
 from app.schemas.transcript import TokenRead
 from app.services.reembed import schedule_reembed
 from app.services.tokens import (
@@ -20,7 +22,9 @@ from app.services.tokens import (
     edit_token,
     merge_tokens,
     replace_range,
+    set_range_highlight,
     set_token_highlight,
+    set_token_timing,
     split_token,
 )
 
@@ -68,6 +72,21 @@ def update_token_highlight(
     return _token_read(token)
 
 
+@router.patch("/tokens/{token_id}/timing", response_model=list[TokenRead])
+def update_token_timing(
+    payload: TokenTimingUpdate,
+    token: TranscriptToken = Depends(require_token_access),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[TokenRead]:
+    """Set a token's timing by hand; returns it plus the re-estimated typed
+    words around it, in order."""
+    tokens = set_token_timing(db, token, payload.start_time, payload.end_time, user_id=user.id)
+    db.commit()
+    # No per-token refresh: see `replace`.
+    return [_token_read(changed) for changed in tokens]
+
+
 @router.delete("/tokens/{token_id}", response_model=TokenRead)
 def remove_token(
     token: TranscriptToken = Depends(require_token_access),
@@ -94,6 +113,20 @@ def merge(
     return _token_read(replacement)
 
 
+@router.post("/tokens/highlight", response_model=list[TokenRead])
+def highlight_range(
+    context: RangeHighlightContext = Depends(require_range_highlight_context),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[TokenRead]:
+    """Highlight (or clear) a whole token range in one atomic request."""
+    tokens = set_range_highlight(
+        db, context.start, context.end, context.is_highlighted, user_id=user.id
+    )
+    db.commit()
+    return [_token_read(token) for token in tokens]
+
+
 @router.post("/tokens/replace", response_model=list[TokenRead])
 def replace(
     context: RangeReplaceContext = Depends(require_range_replace_context),
@@ -104,8 +137,10 @@ def replace(
     tokens = replace_range(db, context.start, context.end, context.text, user_id=user.id)
     schedule_reembed(db, context.start.transcript_id)
     db.commit()
-    for token in tokens:
-        db.refresh(token)
+    # No per-token refresh: every field `TokenRead` returns was set in Python
+    # (ids included) and survives the commit (`expire_on_commit=False`). A
+    # refresh was one SELECT per word, and a paragraph can be a whole
+    # single-speaker transcript — thousands of round trips per save.
     return [_token_read(token) for token in tokens]
 
 

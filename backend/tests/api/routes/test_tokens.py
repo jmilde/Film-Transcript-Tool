@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+import pytest
 from app.models.folder import Folder
 from app.models.membership import MembershipRole, ProjectMembership
 from app.models.project import Project
@@ -9,7 +10,7 @@ from app.models.video import Video
 from app.services.transcripts import create_transcript_from_normalized
 from app.transcription.normalize import normalize
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from tests.transcription.deepgram_fixture import load_deepgram_sample
@@ -327,3 +328,175 @@ def test_replace_range_viewer_forbidden(
     )
 
     assert resp.status_code == 403
+
+
+def test_set_token_timing(auth_client: TestClient, db_session: Session, user: User) -> None:
+    transcript = _seed(db_session, user)
+    there = _segment_tokens(db_session, transcript, 0)[1]
+
+    resp = auth_client.patch(f"/tokens/{there.id}/timing", json={"start_time": 0.5})
+
+    assert resp.status_code == 200
+    [body] = resp.json()
+    assert body["id"] == str(there.id)
+    assert (body["start_time"], body["end_time"]) == pytest.approx((0.5, 0.9))
+    assert body["timing_source"] == "manual"
+
+
+def test_set_token_timing_end_before_start_400(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    there = _segment_tokens(db_session, transcript, 0)[1]
+
+    resp = auth_client.patch(
+        f"/tokens/{there.id}/timing", json={"start_time": 2.0, "end_time": 1.0}
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "TOKEN_TIMING_INVALID"
+
+
+def test_set_token_timing_viewer_forbidden(
+    app_client: Callable[[User], TestClient],
+    db_session: Session,
+    user: User,
+    other_user: User,
+) -> None:
+    transcript = _seed(db_session, user)
+    db_session.add(
+        ProjectMembership(
+            project_id=transcript.project_id, user_id=other_user.id, role=MembershipRole.VIEWER
+        )
+    )
+    db_session.flush()
+    there = _segment_tokens(db_session, transcript, 0)[1]
+
+    resp = app_client(other_user).patch(f"/tokens/{there.id}/timing", json={"start_time": 0.5})
+
+    assert resp.status_code == 403
+
+
+def _highlights(client: TestClient, transcript: Transcript) -> list[bool]:
+    body = client.get(f"/transcripts/{transcript.id}").json()
+    return [t["is_highlighted"] for seg in body["segments"] for t in seg["tokens"]]
+
+
+def test_highlight_range_across_segments(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+    second = _segment_tokens(db_session, transcript, 1)
+    # A deleted word inside the range stays as it is.
+    auth_client.delete(f"/tokens/{second[0].id}")
+
+    resp = auth_client.post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[1].id),
+            "end_token_id": str(second[1].id),
+            "is_highlighted": True,
+        },
+    )
+
+    assert resp.status_code == 200
+    assert [t["id"] for t in resp.json()] == [str(first[1].id), str(second[1].id)]
+    assert all(t["is_highlighted"] for t in resp.json())
+    # "Hello" [there, ×how] are you? — only the visible range changed.
+    assert _highlights(auth_client, transcript) == [False, True, True, False]
+
+    clear = auth_client.post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[0].id),
+            "end_token_id": str(second[2].id),
+            "is_highlighted": False,
+        },
+    )
+    assert clear.status_code == 200
+    assert _highlights(auth_client, transcript) == [False, False, False, False]
+
+
+def test_highlight_range_end_before_start_400(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+
+    resp = auth_client.post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[1].id),
+            "end_token_id": str(first[0].id),
+            "is_highlighted": True,
+        },
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "TOKEN_RANGE_INVALID"
+    assert _highlights(auth_client, transcript) == [False, False, False, False, False]
+
+
+def test_highlight_range_viewer_forbidden(
+    app_client: Callable[[User], TestClient],
+    db_session: Session,
+    user: User,
+    other_user: User,
+) -> None:
+    transcript = _seed(db_session, user)
+    db_session.add(
+        ProjectMembership(
+            project_id=transcript.project_id, user_id=other_user.id, role=MembershipRole.VIEWER
+        )
+    )
+    db_session.flush()
+    first = _segment_tokens(db_session, transcript, 0)
+
+    resp = app_client(other_user).post(
+        "/tokens/highlight",
+        json={
+            "start_token_id": str(first[0].id),
+            "end_token_id": str(first[1].id),
+            "is_highlighted": True,
+        },
+    )
+
+    assert resp.status_code == 403
+
+
+def test_replace_range_query_count_does_not_grow_with_words(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    # A single-speaker transcript is one editor paragraph, so a save can
+    # return thousands of words. Answering must not cost a query per word.
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+    second = _segment_tokens(db_session, transcript, 1)
+    words = " ".join(f"word{i}" for i in range(200))
+    statements = 0
+
+    def count(*_args: object) -> None:
+        nonlocal statements
+        statements += 1
+
+    # As the app's sessions are (`SessionLocal`); the fixture's default would
+    # reload every token after the commit and hide what the route does.
+    db_session.expire_on_commit = False
+    connection = db_session.connection()
+    event.listen(connection, "after_cursor_execute", count)
+    try:
+        resp = auth_client.post(
+            "/tokens/replace",
+            json={
+                "start_token_id": str(first[0].id),
+                "end_token_id": str(second[-1].id),
+                "text": words,
+            },
+        )
+    finally:
+        event.remove(connection, "after_cursor_execute", count)
+
+    assert resp.status_code == 200
+    assert len(resp.json()) == 200
+    assert statements < 50

@@ -25,12 +25,36 @@ export async function postReplaceRange(input: {
   )
 }
 
-/** `PATCH /tokens/{id}/highlight`: a display-only flag. */
-export async function setTokenHighlight(tokenId: string, isHighlighted: boolean): Promise<Token> {
+/** `PATCH /tokens/{id}/timing`: set a word's start and/or end by hand (one
+ * edge alone keeps its duration). Returns the word plus the typed words
+ * around it, whose estimated timing the server re-estimated. */
+export async function setTokenTiming(
+  tokenId: string,
+  edges: { start_time?: number; end_time?: number },
+): Promise<Token[]> {
   return unwrap(
-    await api.PATCH('/tokens/{token_id}/highlight', {
+    await api.PATCH('/tokens/{token_id}/timing', {
       params: { path: { token_id: tokenId } },
-      body: { is_highlighted: isHighlighted },
+      body: edges,
+    }),
+  )
+}
+
+/** `POST /tokens/highlight`: highlight (or clear) every visible word from
+ * `startTokenId` to `endTokenId` in one atomic request — all of them change
+ * or none do. Returns the range's words afterwards. */
+export async function setRangeHighlight(input: {
+  startTokenId: string
+  endTokenId: string
+  isHighlighted: boolean
+}): Promise<Token[]> {
+  return unwrap(
+    await api.POST('/tokens/highlight', {
+      body: {
+        start_token_id: input.startTokenId,
+        end_token_id: input.endTokenId,
+        is_highlighted: input.isHighlighted,
+      },
     }),
   )
 }

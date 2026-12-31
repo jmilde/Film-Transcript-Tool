@@ -39,23 +39,47 @@ doc
 
 Keystrokes are not translated into token operations. Instead, about 1s after
 typing stops, every paragraph whose text differs from what the server last
-confirmed (`savedText`) is sent as one `POST /tokens/replace`, bounded by the
-paragraph's first and last token ids (`docs/500_transcript_model.md` §8.8). The
-server diffs old and new words, so edits, splits, merges, insertions and
-deletions inside a paragraph all go through that one call, and unchanged words
-keep their tokens, timing and anchors.
+confirmed (`savedText`) is sent as one `POST /tokens/replace`
+(`docs/500_transcript_model.md` §8.8). The server diffs old and new words, so
+edits, splits, merges, insertions and deletions inside a paragraph all go
+through that one call, and unchanged words keep their tokens, timing and
+anchors.
+
+The call covers only the paragraph's changed words (`narrowSave.ts`), because
+a paragraph can be a whole single-speaker transcript of thousands of words:
+
+- The range is the changed stretch (the words after the common start and
+  before the common end of the current text and `savedText`) plus one
+  unchanged anchor word on each side, whose token ids bound the replace.
+- Estimated (typed) words next to the change are taken in until a word with
+  real timing, so the server re-estimates a typed run as a whole.
+- An anchor must be a word that exactly one token mark covers. Typing right
+  after a word spills its (inclusive) mark onto the new text, so that word
+  can't anchor; the range steps past it to the next intact word. It is
+  unchanged text, so the server keeps its token, and the response's marks
+  repair the spill.
+- At the paragraph's start or end the range uses the paragraph's own first or
+  last token id — never a word of the neighbouring paragraph, which could
+  belong to another speaker.
+- If the paragraph's marks may be stale (below), the whole paragraph is sent,
+  bounded by its first and last token ids — even if its text matches
+  `savedText` again.
 
 The editor is the optimistic state. When a response arrives:
 
-- If the paragraph still has the text that was sent, each word's token mark is
-  re-applied from the returned tokens. Only marks change — never text — so the
-  selection and cursor don't move.
-- If the user kept typing meanwhile, only the bounding ids and `savedText` are
-  updated, and another save is scheduled.
-- There is at most one request in flight per paragraph, and the bounding ids
-  always come from the latest response. This is what keeps edits at a
-  paragraph's edges working after its first or last word was deleted (the old
-  bounding token is soft-deleted, so its id would otherwise go stale).
+- The sent stretch's words get the returned tokens' marks, wherever that
+  stretch is now (shifted, if the user typed before it meanwhile). Only marks
+  change — never text — so the selection and cursor don't move.
+- If the user typed inside the stretch meanwhile, its words can't be matched
+  to the returned tokens; the paragraph's next save then sends the whole
+  paragraph, which needs no anchors. Every saved word ends up with its mark.
+- `savedText` becomes the paragraph's text as sent; if it changed since,
+  another save is scheduled.
+- There is at most one request in flight per paragraph. The bounding ids come
+  from the latest response that reached the paragraph's edge. This is what
+  keeps edits at a paragraph's edges working after its first or last word was
+  deleted (the old bounding token is soft-deleted, so its id would otherwise
+  go stale).
 
 ## 2a. Structure: through the server, then reload
 

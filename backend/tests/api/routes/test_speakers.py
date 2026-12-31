@@ -109,3 +109,51 @@ def test_rename_speaker_viewer_forbidden(
     other = app_client(other_user)
     resp = other.patch(f"/speakers/{speaker.id}", json={"name": "Mallory"})
     assert resp.status_code == 403
+
+
+def test_create_speaker(auth_client: TestClient, db_session: Session, user: User) -> None:
+    video = _seed(db_session, user)
+
+    resp = auth_client.post(f"/videos/{video.id}/speakers", json={"name": "  Maria "})
+
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["name"] == "Maria"
+    assert body["provider_identifier"] is None
+    assert body["video_id"] == str(video.id)
+    # Listed after the detected speakers.
+    listed = auth_client.get(f"/videos/{video.id}/speakers").json()
+    assert [s["name"] for s in listed] == [None, None, "Maria"]
+    # It can be renamed like any detected speaker.
+    renamed = auth_client.patch(f"/speakers/{body['id']}", json={"name": "María"})
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "María"
+
+
+def test_create_speaker_without_a_name(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    video = _seed(db_session, user)
+
+    resp = auth_client.post(f"/videos/{video.id}/speakers", json={"name": "   "})
+
+    assert resp.status_code == 201
+    assert resp.json()["name"] is None
+
+
+def test_create_speaker_viewer_forbidden(
+    app_client: Callable[[User], TestClient],
+    db_session: Session,
+    user: User,
+    other_user: User,
+) -> None:
+    video = _seed(db_session, user)
+    db_session.add(
+        ProjectMembership(
+            project_id=video.project_id, user_id=other_user.id, role=MembershipRole.VIEWER
+        )
+    )
+    db_session.flush()
+
+    resp = app_client(other_user).post(f"/videos/{video.id}/speakers", json={"name": "Mallory"})
+    assert resp.status_code == 403

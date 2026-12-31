@@ -1,14 +1,15 @@
 import { useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { postReplaceRange, setTokenHighlight } from '../../api/hooks/useTokens'
+import { postReplaceRange, setRangeHighlight, setTokenTiming } from '../../api/hooks/useTokens'
 import { setParagraphBreak, splitSegment, updateSegment } from '../../api/hooks/useTranscripts'
-import type { Token, Transcript } from '../../api/hooks/useTranscripts'
+import type { Transcript } from '../../api/hooks/useTranscripts'
 import { patchSegment, patchTokens, replaceTokenRange, splitSegmentAt } from './transcriptCache'
 import type { SegmentApi } from './TranscriptEditor'
 
 export interface TranscriptWrites {
   replaceRange: typeof postReplaceRange
-  setHighlight: (tokenId: string, isHighlighted: boolean) => Promise<Token>
+  setHighlight: typeof setRangeHighlight
+  setTiming: typeof setTokenTiming
   segmentApi: SegmentApi
 }
 
@@ -40,10 +41,15 @@ export function useTranscriptWrites(transcriptId: string | null): TranscriptWrit
         patch((t) => replaceTokenRange(t, input.startTokenId, input.endTokenId, tokens))
         return tokens
       },
-      setHighlight: async (tokenId, isHighlighted) => {
-        const token = await setTokenHighlight(tokenId, isHighlighted)
-        patch((t) => patchTokens(t, [token]))
-        return token
+      setHighlight: async (input) => {
+        const tokens = await setRangeHighlight(input)
+        patch((t) => patchTokens(t, tokens))
+        return tokens
+      },
+      setTiming: async (tokenId, edges) => {
+        const tokens = await setTokenTiming(tokenId, edges)
+        patch((t) => patchTokens(t, tokens))
+        return tokens
       },
       segmentApi: {
         split: async (segmentId, tokenId, startsParagraph) => {
