@@ -25,8 +25,8 @@ Record the scratch video's starting state (a screenshot plus a note of its first
 | Highlighted word | inside a `[data-highlight]` band (one band per run of highlighted words, so the spaces between them are highlighted too; gaps between highlighted words are a bug) |
 | Commented range | elements with `[data-comment-id]` |
 | Now-playing word | `[data-now-playing]` |
-| Save status | `[data-testid="save-status"]`: `Saved` / `Saving…` / `Updating…` / `Save failed` |
-| Error banner | `[role="alert"]` above the transcript; its button is `Retry now`, `Reload transcript`, `Reload page` or `Dismiss` |
+| Save status | `[data-testid="save-status"]`: `Saved` / `Saving…` / `Updating…` / `Not saved, retrying…` / `Not saved` |
+| Error banner | `[role="alert"]` above the transcript; its button is `Retry now`, `Try again`, `Reload transcript`, `Reload page` or `Dismiss` |
 | Selection toolbar (after selecting words) | buttons labelled `Play selection`, `Copy`, `Highlight` / `Remove highlight`, `Comment`, `Add to Document`, `Change speaker…`, `Clear selection` |
 | Comment draft | `Comment:` input, then `Confirm` / `Cancel` |
 | Comments panel | `Resolve` / `Reopen`, `Delete comment`, `Reply…` input |
@@ -58,6 +58,7 @@ Run them in this order. Number each step in your notes and take a screenshot whe
 ### C. Speakers
 1. Use `Choose speaker` above a block to pick another speaker → the label changes for the whole block.
 2. Select a few words in the middle of a paragraph → `Change speaker…` → pick a speaker. Those words become their own block, and the words around them keep their speaker.
+2b. Select words → `Change speaker…` → `New speaker…` → type a name → Enter. The words become a block credited to that name, and the name appears as a chip in the speaker bar; click the chip to rename it.
 3. Reload → both changes persist. Revert them afterwards.
 
 ### D. Highlight (regression-prone)
@@ -101,10 +102,10 @@ Run them in this order. Number each step in your notes and take a screenshot whe
 
 ### J. Failed writes (needs request blocking)
 Only run this if the driver can block or fail requests (Playwright `browser_route` or similar). Otherwise mark it skipped.
-1. Make `POST /tokens/replace` fail with a 500, then type → a banner (`role="alert"`) says the edits couldn't be saved and will retry automatically, status reads `Not saved, retrying…`, and the text stays. Stop blocking **without clicking anything** → within ~30s the banner disappears by itself and status reads `Saved`. Repeat, but click `Retry now` → it saves at once. Reload → the text is there.
+1. Make `POST /tokens/replace` fail with a 500, then type → a banner (`role="alert"`) says the edits couldn't be saved and will retry automatically, status reads `Not saved, retrying…`, and the text stays. Stop blocking **without clicking anything** → within ~30s the banner disappears by itself and status reads `Saved`. Repeat, but click `Retry now` → it saves at once. Reload → the text is there. If the 500s continue for about a minute, automatic retries stop: the banner says the server keeps failing, status reads `Not saved`, and `Try again` sends the save once more.
 2. Make it fail with a 422 → the banner offers `Reload transcript`. Clicking it restores the server's text, and the banner disappears.
 3. Make `POST /segments/*/split` fail, then press Enter mid-paragraph → the banner says the transcript was reloaded from the server, and the paragraph is not split.
-4. Make `PATCH /tokens/*/highlight` fail, then highlight → the words flash highlighted, then revert, and a banner explains why.
+4. Make `POST /tokens/highlight` fail, then highlight → the words flash highlighted, then all revert, and a banner explains why. (A selection's highlight is one request, so it never half-applies.)
 5. Make `GET /transcripts/*` fail as well as the split, then press Enter → editing locks, and the banner offers `Reload page`.
 
 ## 2. Clean up
