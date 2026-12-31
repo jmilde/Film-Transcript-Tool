@@ -53,13 +53,17 @@ a paragraph can be a whole single-speaker transcript of thousands of words:
   unchanged anchor word on each side, whose token ids bound the replace.
 - Estimated (typed) words next to the change are taken in until a word with
   real timing, so the server re-estimates a typed run as a whole.
+- An anchor must be a word that exactly one token mark covers. Typing right
+  after a word spills its (inclusive) mark onto the new text, so that word
+  can't anchor; the range steps past it to the next intact word. It is
+  unchanged text, so the server keeps its token, and the response's marks
+  repair the spill.
 - At the paragraph's start or end the range uses the paragraph's own first or
   last token id — never a word of the neighbouring paragraph, which could
   belong to another speaker.
-- An anchor is used only if one token mark covers exactly that word. If not
-  (a mark spilled onto text typed after it), or if the paragraph's marks may
-  be stale (below), the whole paragraph is sent, bounded by its first and
-  last token ids.
+- If the paragraph's marks may be stale (below), the whole paragraph is sent,
+  bounded by its first and last token ids — even if its text matches
+  `savedText` again.
 
 The editor is the optimistic state. When a response arrives:
 

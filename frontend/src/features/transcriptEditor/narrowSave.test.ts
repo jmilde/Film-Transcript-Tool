@@ -136,13 +136,20 @@ describe('narrowRange', () => {
     })
   })
 
-  it('falls back to the whole paragraph when an anchor has no exact token', () => {
+  it('steps past a word without an exact token to the next one', () => {
+    // "c" kept typing after it under its mark: it can't name a token, so
+    // the range reaches out to "b"; the server keeps c's token anyway.
     expect(narrowRange(words('a b c? X e f g'), saved, BOUNDS)).toMatchObject({
+      startTokenId: 't1',
+      endTokenId: 't4',
+      text: 'b c X e',
+    })
+    // Past the paragraph's edge it uses the paragraph's own bound.
+    expect(narrowRange(words('a? X c d e f g'), saved, BOUNDS)).toMatchObject({
       startTokenId: 'first',
-      endTokenId: 'last',
-      text: 'a b c X e f g',
+      endTokenId: 't2',
+      text: 'a X c',
       touchesStart: true,
-      touchesEnd: true,
     })
   })
 

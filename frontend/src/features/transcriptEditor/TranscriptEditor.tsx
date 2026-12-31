@@ -337,7 +337,7 @@ export function TranscriptEditor({
     doc.forEach((node) => {
       const { key, firstTokenId, lastTokenId, savedText } = node.attrs as Record<string, string>
       const text = normalizeText(node.textContent)
-      if (text === savedText || pending.current.has(key) || !firstTokenId || !lastTokenId) return
+      if (!needsSave(node) || pending.current.has(key) || !firstTokenId || !lastTokenId) return
       setStatus('saving')
       // Only the changed stretch, unless this paragraph's marks can't be
       // trusted to name the right anchor tokens (see `reconcile`).
@@ -371,6 +371,16 @@ export function TranscriptEditor({
     })
   }
 
+  /** Whether a paragraph has something to save: text the server hasn't
+   * confirmed, or marks that may be stale (a whole-paragraph save is due,
+   * even if the text went back to what the server has). */
+  function needsSave(node: PMNode) {
+    return (
+      normalizeText(node.textContent) !== node.attrs.savedText ||
+      needsFullSave.current.has(node.attrs.key as string)
+    )
+  }
+
   /** A failed paragraph that is no longer dirty (undone back to the saved
    * text) or no longer exists has nothing left to save: drop its failure so
    * it doesn't block everything that saves first. */
@@ -378,7 +388,7 @@ export function TranscriptEditor({
     if (failed.current.size === 0) return
     const dirty = new Set<string>()
     doc.forEach((node) => {
-      if (normalizeText(node.textContent) !== node.attrs.savedText) dirty.add(node.attrs.key)
+      if (needsSave(node)) dirty.add(node.attrs.key)
     })
     let changed = false
     for (const key of [...failed.current.keys()]) {
@@ -400,8 +410,8 @@ export function TranscriptEditor({
     if (!editor) return false
     let dirty = false
     editor.state.doc.forEach((node) => {
-      const { firstTokenId, lastTokenId, savedText } = node.attrs
-      if (firstTokenId && lastTokenId && normalizeText(node.textContent) !== savedText) dirty = true
+      const { firstTokenId, lastTokenId } = node.attrs
+      if (firstTokenId && lastTokenId && needsSave(node)) dirty = true
     })
     return dirty
   }

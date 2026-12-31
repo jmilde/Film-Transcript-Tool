@@ -6,8 +6,8 @@ import type { Node as PMNode } from '@tiptap/pm/model'
  * A paragraph can be a whole single-speaker transcript (thousands of words),
  * and saving it whole sends and returns all of them on every save. Instead
  * the save covers only the changed stretch, bounded by one unchanged word on
- * each side (the anchors) whose token ids the server ranges between. It
- * falls back to the whole paragraph whenever an anchor can't be trusted.
+ * each side (the anchors) whose token ids the server ranges between. The
+ * editor sends the whole paragraph instead when its marks may be stale.
  */
 
 /** A word of a paragraph, with its character span in the paragraph's text
@@ -90,9 +90,14 @@ export function fullRange(
  * The narrowest save that turns `saved` (the paragraph's words as the server
  * has them) into `words`: the changed stretch plus one unchanged anchor word
  * on each side. Anchors never come from another paragraph — at an edge the
- * range uses the paragraph's own bounding token. Estimated (typed) words next
- * to the change are taken in until a word with real timing, so the server
- * re-estimates a typed run as a whole instead of squeezing what's new.
+ * range uses the paragraph's own bounding token. The range steps outward past
+ * words that can't anchor it:
+ * - estimated (typed) words, up to a word with real timing, so the server
+ *   re-estimates a typed run as a whole instead of squeezing what's new;
+ * - words no single token mark covers exactly — typically the word the user
+ *   kept typing after, whose mark spilled onto the new text. They are
+ *   unchanged text, so the server keeps their tokens, and the response's
+ *   marks repair the spill.
  */
 export function narrowRange(
   words: ParagraphWord[],
@@ -104,18 +109,16 @@ export function narrowRange(
     words.map((w) => w.text),
     saved,
   )
+  const unusable = (w: ParagraphWord) => w.estimated || !w.tokenId
   let left = prefix - 1
-  while (left >= 0 && words[left].estimated) left--
+  while (left >= 0 && unusable(words[left])) left--
   let right = words.length - suffix
-  while (right < words.length && words[right].estimated) right++
-  const leftAnchor = left >= 0 ? words[left].tokenId : bounds.firstTokenId
-  const rightAnchor = right < words.length ? words[right].tokenId : bounds.lastTokenId
-  if (!leftAnchor || !rightAnchor) return fullRange(words, bounds)
+  while (right < words.length && unusable(words[right])) right++
   const first = Math.max(left, 0)
   const last = Math.min(right, words.length - 1)
   return {
-    startTokenId: leftAnchor,
-    endTokenId: rightAnchor,
+    startTokenId: left >= 0 ? words[left].tokenId! : bounds.firstTokenId,
+    endTokenId: right < words.length ? words[right].tokenId! : bounds.lastTokenId,
     text: words
       .slice(first, last + 1)
       .map((w) => w.text)

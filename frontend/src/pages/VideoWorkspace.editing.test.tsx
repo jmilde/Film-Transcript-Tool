@@ -448,13 +448,49 @@ describe('editing around paragraph breaks against a stateful server', () => {
     replaceWord('w1700', 'final')
     await settled()
 
+    // New words typed right after a word, and at the paragraph's very end:
+    // the typed text falls under that word's mark, so the save steps past it
+    // to the next intact word instead of sending the whole paragraph.
+    const endOf = (word: string) => {
+      let at = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === word) at = pos + word.length
+      })
+      return at
+    }
+    const before = fake.replaceBodies.length
+    editor.commands.insertContentAt(endOf('w1200'), ' nuevo')
+    await settled()
+    editor.commands.insertContentAt(endOf('w1999'), ' fin')
+    await settled()
+    expect(fake.replaceBodies.slice(before).map((b) => b.text)).toEqual([
+      'w1199 w1200 nuevo w1201',
+      'w1998 w1999 fin',
+    ])
+
+    // Typed over a stretch whose save is in flight, then typed back: the
+    // text matches the server again, but the stretch's marks are stale, so
+    // one more save (of the whole paragraph) still has to re-mark it.
+    replaceWord('w300', 'x')
+    await new Promise((r) => setTimeout(r, 1100))
+    replaceWord('w301', 'y')
+    // Back only after x's response landed (and flagged the stale marks).
+    await new Promise((r) => setTimeout(r, 500))
+    replaceWord('y', 'w301')
+    const beforeUndo = fake.replaceBodies.length
+    await settled()
+    await waitFor(() => expect(fake.replaceBodies.length).toBe(beforeUndo + 1), {
+      timeout: 5000,
+    })
+    await settled()
+
     expect(fake.errors).toEqual([])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(serverText() === editorText()).toBe(true)
     // Every word carries exactly its own token again.
     expect(paragraphWords(editor.state.doc.child(0)).filter((w) => !w.tokenId)).toEqual([])
+    // Whole-paragraph saves only for the two stale-mark cases above.
     const sizes = fake.replaceBodies.map((b) => b.text.split(' ').length)
-    expect(sizes[sizes.length - 1]).toBeLessThan(10)
-    expect(sizes.filter((n) => n > 10).length).toBeLessThanOrEqual(1)
-  }, 40000)
+    expect(sizes.filter((n) => n > 10)).toHaveLength(2)
+  }, 60000)
 })
