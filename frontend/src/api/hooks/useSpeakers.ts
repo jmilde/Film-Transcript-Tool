@@ -32,3 +32,20 @@ export function useUpdateSpeaker(videoId: string) {
     onSuccess: () => void client.invalidateQueries({ queryKey: ['speakers', videoId] }),
   })
 }
+
+/** Add a speaker by hand (`POST /videos/{id}/speakers`) — someone the
+ * speaker detection missed. Resolves once the video's speaker list has been
+ * refetched, so callers can use the new speaker straight away. */
+export function useCreateSpeaker(videoId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async (name: string) =>
+      unwrap(
+        await api.POST('/videos/{video_id}/speakers', {
+          params: { path: { video_id: videoId } },
+          body: { name },
+        }),
+      ),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['speakers', videoId] }),
+  })
+}

@@ -461,18 +461,21 @@ describe('VideoWorkspace', () => {
     let highlighted = false
     let transcriptGets = 0
     server.use(
-      http.patch('http://localhost:8000/tokens/:tokenId/highlight', async ({ params, request }) => {
-        highlighted = ((await request.json()) as { is_highlighted: boolean }).is_highlighted
-        return HttpResponse.json({
-          id: params.tokenId,
-          segment_id: '00000000-0000-0000-0000-0000000000g1',
-          original_text: 'Hello',
-          edited_text: null,
-          text: 'Hello',
-          start_time: 0,
-          end_time: 1,
-          is_highlighted: highlighted,
-        })
+      http.post('http://localhost:8000/tokens/highlight', async ({ request }) => {
+        const body = (await request.json()) as { start_token_id: string; is_highlighted: boolean }
+        highlighted = body.is_highlighted
+        return HttpResponse.json([
+          {
+            id: body.start_token_id,
+            segment_id: '00000000-0000-0000-0000-0000000000g1',
+            original_text: 'Hello',
+            edited_text: null,
+            text: 'Hello',
+            start_time: 0,
+            end_time: 1,
+            is_highlighted: highlighted,
+          },
+        ])
       }),
       http.get(`http://localhost:8000/transcripts/${TRANSCRIPT_ID}`, () => {
         transcriptGets++
@@ -578,6 +581,63 @@ describe('VideoWorkspace', () => {
     expect(screen.getByTestId('save-status')).toHaveTextContent('Saved')
   })
 
+  it('stops retrying a save the server keeps failing, but keeps the text', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      handlers()
+      let attempts = 0
+      server.use(
+        http.post('http://localhost:8000/tokens/replace', () => {
+          attempts++
+          return HttpResponse.json({ message: 'boom' }, { status: 500 })
+        }),
+      )
+      renderWorkspace()
+      const { editor } = await editorRoot()
+      editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' again')
+      await screen.findByRole('alert', {}, { timeout: 3000 })
+
+      // The first save plus six automatic retries (1s, 2s … 30s apart).
+      await vi.advanceTimersByTimeAsync(70_000)
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('keeps failing'))
+      expect(attempts).toBe(7)
+      expect(screen.getByTestId('save-status')).toHaveTextContent('Not saved')
+      expect(editor.state.doc.textContent).toContain('again')
+
+      // No more automatic attempts, but the button still tries again.
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(attempts).toBe(7)
+      await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(attempts).toBe(8))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps retrying a save while the network is down', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      handlers()
+      let attempts = 0
+      server.use(
+        http.post('http://localhost:8000/tokens/replace', () => {
+          attempts++
+          return HttpResponse.error()
+        }),
+      )
+      renderWorkspace()
+      const { editor } = await editorRoot()
+      editor.commands.insertContentAt(editor.state.doc.content.size - 1, ' again')
+      await screen.findByRole('alert', {}, { timeout: 3000 })
+
+      await vi.advanceTimersByTimeAsync(130_000)
+      expect(attempts).toBeGreaterThan(7)
+      expect(screen.getByRole('alert')).toHaveTextContent('retry automatically')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('offers a reload, not a retry, when the server rejects an edit', async () => {
     handlers()
     server.use(
@@ -625,7 +685,7 @@ describe('VideoWorkspace', () => {
   it('reverts a highlight the server refuses and says so', async () => {
     handlers()
     server.use(
-      http.patch('http://localhost:8000/tokens/:tokenId/highlight', () =>
+      http.post('http://localhost:8000/tokens/highlight', () =>
         HttpResponse.json({ message: 'boom' }, { status: 500 }),
       ),
     )
@@ -634,7 +694,7 @@ describe('VideoWorkspace', () => {
     editor.commands.setTextSelection({ from: 1, to: 6 })
     await userEvent.click(await screen.findByRole('button', { name: 'Highlight' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent("couldn't be highlighted")
+    expect(await screen.findByRole('alert')).toHaveTextContent("highlight couldn't be saved")
     expect(
       isHighlighted(
         document.querySelector('[data-token-id="00000000-0000-0000-0000-0000000000k1"]'),
@@ -800,7 +860,7 @@ describe('VideoWorkspace', () => {
           ],
         }),
       ),
-      http.patch('http://localhost:8000/tokens/:tokenId/highlight', () =>
+      http.post('http://localhost:8000/tokens/highlight', () =>
         HttpResponse.json({ message: 'boom' }, { status: 500 }),
       ),
     )
@@ -810,7 +870,7 @@ describe('VideoWorkspace', () => {
     editor.commands.setTextSelection({ from: 1, to: 12 })
     await userEvent.click(await screen.findByRole('button', { name: 'Highlight' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent("couldn't be highlighted")
+    expect(await screen.findByRole('alert')).toHaveTextContent("highlight couldn't be saved")
     const word = (id: string) => document.querySelector(`[data-token-id="${id}"]`)
     expect(isHighlighted(word('00000000-0000-0000-0000-0000000000k1'))).toBe(true)
     expect(isHighlighted(word('00000000-0000-0000-0000-0000000000k2'))).toBe(false)

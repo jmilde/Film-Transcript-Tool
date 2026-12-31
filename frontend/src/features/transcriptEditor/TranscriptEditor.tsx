@@ -19,7 +19,7 @@ import {
   Search as SearchIcon,
   UserRound as SpeakerIcon,
 } from 'lucide-react'
-import { setTokenHighlight, setTokenTiming } from '../../api/hooks/useTokens'
+import { setRangeHighlight, setTokenTiming } from '../../api/hooks/useTokens'
 import { ApiError } from '../../api/client'
 import { Button } from '../../components/ui/Button'
 import type { Speaker } from '../../api/hooks/useSpeakers'
@@ -62,6 +62,10 @@ import type { SegmentLayout } from '../../api/hooks/useTranscripts'
 const SAVE_DEBOUNCE_MS = 1000
 const RETRY_BASE_MS = 1000
 const RETRY_MAX_MS = 30_000
+/** Automatic retries of a save the server keeps failing (5xx) before the
+ * editor stops and asks: about a minute at the backoff above. Network
+ * failures (offline, a dropped connection) keep retrying, since they pass. */
+const MAX_SERVER_RETRIES = 6
 const FROM_SERVER = 'transcriptEditorFromServer'
 
 /** The segment endpoints the editor's structural edits use; injectable so the
@@ -115,13 +119,21 @@ interface TranscriptEditorProps {
   /** Runs after each text save the server confirms. */
   onSaved?: () => void
   segmentApi?: SegmentApi
-  /** `PATCH /tokens/{id}/highlight`; injectable like `replaceRange`. */
-  setHighlight?: (tokenId: string, isHighlighted: boolean) => Promise<unknown>
+  /** `POST /tokens/highlight`; injectable like `replaceRange`. */
+  setHighlight?: (input: {
+    startTokenId: string
+    endTokenId: string
+    isHighlighted: boolean
+  }) => Promise<unknown>
   /** `PATCH /tokens/{id}/timing`; injectable like `replaceRange`. */
   setTiming?: typeof setTokenTiming
   /** The exact playhead, read when a word's timing is set from it. Defaults
    * to `currentTime`, which only updates a few times a second. */
   getPlayhead?: () => number
+  /** Adds a speaker by hand (`POST /videos/{id}/speakers`) and resolves to
+   * it once `speakers` will include it. Without it, the speaker picker
+   * offers only the existing speakers. */
+  createSpeaker?: (name: string) => Promise<Speaker>
 }
 
 type Status = 'saved' | 'saving' | 'working' | 'error'
@@ -130,22 +142,38 @@ type Status = 'saved' | 'saving' | 'working' | 'error'
  * have their own state (`saveError`), since they clear themselves once the
  * paragraph saves. */
 type Problem =
-  /** Some words of a highlight didn't save; those were reverted. */
+  /** A highlight didn't save; its words were reverted. */
   | { kind: 'highlight' }
   /** Setting a word's timing from the playhead didn't save. */
   | { kind: 'timing' }
+  /** A speaker added from the picker couldn't be created. */
+  | { kind: 'speaker' }
   /** A paragraph/speaker change failed part-way, so the document was rebuilt
    * from the server to match what was actually stored. */
   | { kind: 'reloaded' }
   /** A rebuild from the server failed too: editing is locked. */
   | { kind: 'offline' }
 
-/** Whether retrying a failed save can help: not when the server rejected the
- * request itself (validation, a missing token), only for network/server
- * trouble or an expired session. */
-function isRetryable(error: unknown) {
-  if (!(error instanceof ApiError)) return true
-  return error.status >= 500 || [401, 408, 429].includes(error.status)
+/** Why a save failed, which decides what retrying can do:
+ * - `transient`: the network or the session (offline, a timeout, an expired
+ *   token, rate limiting) — retried until it passes;
+ * - `server`: the server failed (5xx) — retried a few times, then the
+ *   editor stops and asks, since retrying the same request may never help;
+ * - `rejected`: the server refused the request itself (validation, a
+ *   missing token) — retrying can't help. */
+type FailureKind = 'transient' | 'server' | 'rejected'
+
+function failureKind(error: unknown): FailureKind {
+  if (!(error instanceof ApiError)) return 'transient'
+  if ([401, 408, 429].includes(error.status)) return 'transient'
+  return error.status >= 500 ? 'server' : 'rejected'
+}
+
+/** The text-save banner's state: `retryable` unless the server rejected an
+ * edit; `stalled` once automatic retries of a server failure have stopped. */
+interface SaveError {
+  retryable: boolean
+  stalled: boolean
 }
 
 interface SelectionInfo {
@@ -187,21 +215,28 @@ export function TranscriptEditor({
   reloadTranscript,
   onSaved,
   segmentApi = REAL_SEGMENT_API,
-  setHighlight = setTokenHighlight,
+  setHighlight = setRangeHighlight,
   setTiming = setTokenTiming,
   getPlayhead,
+  createSpeaker,
 }: TranscriptEditorProps) {
   const [status, setStatus] = useState<Status>('saved')
   const [problem, setProblem] = useState<Problem | null>(null)
-  // Paragraph keys whose last save failed, and whether any of those failures
-  // could succeed on a retry.
-  const failed = useRef(new Map<string, boolean>())
-  const [saveError, setSaveError] = useState<{ retryable: boolean } | null>(null)
+  // Paragraph keys whose last save failed, and why.
+  const failed = useRef(new Map<string, FailureKind>())
+  const [saveError, setSaveError] = useState<SaveError | null>(null)
   function syncSaveError() {
     const failures = [...failed.current.values()]
-    setSaveError(failures.length ? { retryable: failures.every(Boolean) } : null)
-    if (failures.some(Boolean)) scheduleRetry()
-    else if (failures.length === 0) cancelRetry(true)
+    if (failures.length === 0) {
+      cancelRetry(true)
+      setSaveError(null)
+      return
+    }
+    const retryable = !failures.includes('rejected')
+    const stalled =
+      retryable && failures.includes('server') && retryAttempt.current >= MAX_SERVER_RETRIES
+    if (retryable && !stalled) scheduleRetry()
+    setSaveError({ retryable, stalled })
   }
 
   // Automatic retries for saves that failed for a reason that can pass
@@ -303,7 +338,7 @@ export function TranscriptEditor({
           reconcile(key, text, tokens)
         })
         .catch((error: unknown) => {
-          failed.current.set(key, isRetryable(error))
+          failed.current.set(key, failureKind(error))
         })
         .finally(() => {
           pending.current.delete(key)
@@ -896,6 +931,9 @@ export function TranscriptEditor({
   })
   const [commentDraft, setCommentDraft] = useState<string | null>(null)
   const [speakerPick, setSpeakerPick] = useState(false)
+  // The name typed for a new speaker, while the picker's "New speaker…"
+  // field is open.
+  const [speakerDraft, setSpeakerDraft] = useState<string | null>(null)
   const createComment = useCreateComment(transcript.id)
   const queueInsert = useDocumentPanelStore((s) => s.queueInsert)
 
@@ -946,8 +984,9 @@ export function TranscriptEditor({
     editor.view.dispatch(tr)
   }
 
-  /** Optimistic: the words change at once, and any the server refuses go
-   * back to how they were, with a banner saying so. */
+  /** Optimistic: the words change at once, in one request for the whole
+   * selection. The server applies it to every word or to none, so a refusal
+   * puts each word back as it was, with a banner saying so. */
   async function toggleHighlight() {
     const ends = await savedSelectionEnds()
     const editor = editorRef.current
@@ -959,20 +998,21 @@ export function TranscriptEditor({
         return [w.id, Boolean(mark?.attrs.highlighted)]
       }),
     )
-    markHighlighted(new Map(ends.words.map((w) => [w.id, next])))
-    const results = await Promise.allSettled(
-      ends.words.map((w) => callbacks.current.setHighlight(w.id, next)),
-    )
-    // Re-applied for the accepted words too: a save landing meanwhile
-    // rebuilds marks from its (pre-highlight) response.
-    const settled = new Map(
-      ends.words.map((w, i) => [
-        w.id,
-        results[i].status === 'fulfilled' ? next : before.get(w.id)!,
-      ]),
-    )
-    markHighlighted(settled)
-    if (results.some((r) => r.status === 'rejected')) setProblem({ kind: 'highlight' })
+    const after = new Map(ends.words.map((w) => [w.id, next]))
+    markHighlighted(after)
+    try {
+      await callbacks.current.setHighlight({
+        startTokenId: ends.first.id,
+        endTokenId: ends.last.id,
+        isHighlighted: next,
+      })
+      // Re-applied: a save landing meanwhile rebuilds marks from its
+      // (pre-highlight) response.
+      markHighlighted(after)
+    } catch {
+      markHighlighted(before)
+      setProblem({ kind: 'highlight' })
+    }
   }
 
   /** Updates the listed words' timing marks wherever the words are now. */
@@ -1037,6 +1077,7 @@ export function TranscriptEditor({
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, to)))
     setCommentDraft(null)
     setSpeakerPick(false)
+    setSpeakerDraft(null)
   }
 
   const actions: ToolbarAction[] = []
@@ -1104,7 +1145,7 @@ export function TranscriptEditor({
           onClick: () => void setTimingAtPlayhead('end'),
         },
       )
-      if (speakers && speakers.length > 0) {
+      if (speakers && (speakers.length > 0 || createSpeaker)) {
         actions.push({
           id: 'change-speaker',
           icon: SpeakerIcon,
@@ -1125,6 +1166,23 @@ export function TranscriptEditor({
       text: commentDraft.trim(),
     })
     clearSelection()
+  }
+
+  /** Creates the speaker named in the picker, then credits the selection to
+   * them — they appear in the speaker bar, renamable like any other. */
+  async function addSpeaker() {
+    const name = speakerDraft?.trim()
+    if (!name || !createSpeaker) return
+    setSpeakerDraft(null)
+    setSpeakerPick(false)
+    let speaker: Speaker
+    try {
+      speaker = await createSpeaker(name)
+    } catch {
+      setProblem({ kind: 'speaker' })
+      return
+    }
+    assignSpeaker(speaker.id)
   }
 
   function assignSpeaker(speakerId: string | null) {
@@ -1232,9 +1290,9 @@ export function TranscriptEditor({
             : status === 'working'
               ? 'Updating…'
               : status === 'error'
-                ? saveError?.retryable
+                ? saveError?.retryable && !saveError.stalled
                   ? 'Not saved, retrying…'
-                  : 'Save failed'
+                  : 'Not saved'
                 : 'Saved'}
         </span>
       </div>
@@ -1272,6 +1330,18 @@ export function TranscriptEditor({
                   inputAccentClass: 'border-warning',
                 }}
               />
+            ) : speakerDraft !== null ? (
+              <SelectionToolbar
+                mode="draft"
+                draft={{
+                  label: 'New speaker:',
+                  value: speakerDraft,
+                  placeholder: 'Name',
+                  onChange: setSpeakerDraft,
+                  onConfirm: () => void addSpeaker(),
+                  onCancel: () => setSpeakerDraft(null),
+                }}
+              />
             ) : speakerPick ? (
               <div
                 role="group"
@@ -1299,6 +1369,15 @@ export function TranscriptEditor({
                 >
                   Unknown speaker
                 </button>
+                {createSpeaker && (
+                  <button
+                    type="button"
+                    onClick={() => setSpeakerDraft('')}
+                    className="rounded-lg border border-border bg-surface px-2 py-1 text-text hover:bg-surface-raised"
+                  >
+                    New speaker…
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSpeakerPick(false)}
@@ -1336,7 +1415,7 @@ function EditorAlert({
   onReload,
   onDismiss,
 }: {
-  saveError: { retryable: boolean } | null
+  saveError: SaveError | null
   problem: Problem | null
   onRetry: () => void
   onReload: () => void
@@ -1347,6 +1426,10 @@ function EditorAlert({
   if (problem?.kind === 'offline') {
     message = "Couldn't load the transcript from the server. Reload the page to continue."
     action = { label: 'Reload page', onClick: () => window.location.reload() }
+  } else if (saveError?.stalled) {
+    message =
+      "The server keeps failing to save your latest edits. They're still here; try again in a moment, and copy them somewhere safe before reloading."
+    action = { label: 'Try again', onClick: onRetry }
   } else if (saveError?.retryable) {
     message =
       "Couldn't save your latest edits. They're still here, and saving will retry automatically."
@@ -1361,8 +1444,11 @@ function EditorAlert({
   } else if (problem?.kind === 'timing') {
     message = "The word's timing couldn't be saved, so it was left as it was."
     action = { label: 'Dismiss', onClick: onDismiss }
+  } else if (problem?.kind === 'speaker') {
+    message = "The new speaker couldn't be added, so the words kept their speaker."
+    action = { label: 'Dismiss', onClick: onDismiss }
   } else if (problem?.kind === 'highlight') {
-    message = "Some words couldn't be highlighted, so they were left as they were."
+    message = "The highlight couldn't be saved, so the words were left as they were."
     action = { label: 'Dismiss', onClick: onDismiss }
   } else {
     return null

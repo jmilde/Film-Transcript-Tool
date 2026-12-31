@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ComponentProps } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useVideo } from '../api/hooks/useVideos'
 import { useProject } from '../api/hooks/useProjects'
 import { proxyUrl, useMediaToken, useWaveform } from '../api/hooks/useMedia'
-import { useSpeakers } from '../api/hooks/useSpeakers'
+import { useCreateSpeaker, useSpeakers } from '../api/hooks/useSpeakers'
 import { useTranscript, useTranscripts } from '../api/hooks/useTranscripts'
 import { transcriptAnchor, useComments } from '../api/hooks/useComments'
 import { usePlaybackStore } from '../store/playback'
@@ -44,9 +45,14 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   const waveform = useWaveform(videoId)
   const { data: transcripts, isLoading: transcriptsLoading } = useTranscripts(videoId)
   const { data: speakers } = useSpeakers(videoId)
+  const createSpeaker = useCreateSpeaker(videoId)
   const videoRef = useRef<HTMLVideoElement>(null)
   const resetPlayback = usePlaybackStore((s) => s.reset)
-  const currentTime = usePlaybackStore((s) => s.currentTime)
+  // Deliberately no `currentTime` subscription here: it changes several
+  // times a second during playback, and re-rendering this whole page each
+  // time costs battery. The pieces that show the playhead (player,
+  // waveform, the transcript editors via `PlayheadTranscriptEditor`)
+  // subscribe themselves.
   const setSelectionRange = useSelectionStore((s) => s.setRange)
   const navigate = useNavigate()
   const openSearchOverlay = useSearchOverlayStore((s) => s.open)
@@ -68,12 +74,16 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
 
   // Pauses playback once it reaches the end of a "play selection" request.
   const selectionEndRef = useRef<number | null>(null)
-  useEffect(() => {
-    if (selectionEndRef.current !== null && currentTime >= selectionEndRef.current) {
-      videoRef.current?.pause()
-      selectionEndRef.current = null
-    }
-  }, [currentTime])
+  useEffect(
+    () =>
+      usePlaybackStore.subscribe((state) => {
+        if (selectionEndRef.current !== null && state.currentTime >= selectionEndRef.current) {
+          videoRef.current?.pause()
+          selectionEndRef.current = null
+        }
+      }),
+    [],
+  )
 
   // The left pane always shows the original transcript.
   const transcriptId = useMemo(() => {
@@ -182,13 +192,12 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
   }) {
     const t = pane.transcript
     return t && t.segments.length > 0 ? (
-      <TranscriptEditor
+      <PlayheadTranscriptEditor
         key={t.id}
         transcript={t}
         speakers={speakers}
         comments={pane.comments}
         canEdit={canEdit}
-        currentTime={currentTime}
         videoId={videoId}
         onSeekToken={seek}
         onPlayFrom={playFrom}
@@ -197,7 +206,8 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
         segmentApi={pane.writes.segmentApi}
         setHighlight={pane.writes.setHighlight}
         setTiming={pane.writes.setTiming}
-        getPlayhead={() => videoRef.current?.currentTime ?? currentTime}
+        getPlayhead={() => videoRef.current?.currentTime ?? usePlaybackStore.getState().currentTime}
+        createSpeaker={createSpeaker.mutateAsync}
         reloadTranscript={async () => (await pane.refetch({ throwOnError: true })).data}
         onSaved={() => void queryClient.invalidateQueries({ queryKey: ['comments', t.id] })}
       />
@@ -328,4 +338,13 @@ function VideoWorkspaceInner({ videoId }: { videoId: string }) {
       </Group>
     </div>
   )
+}
+
+/** The transcript editor, re-rendered with the playhead on its own so the
+ * page around it isn't. */
+function PlayheadTranscriptEditor(
+  props: Omit<ComponentProps<typeof TranscriptEditor>, 'currentTime'>,
+) {
+  const currentTime = usePlaybackStore((s) => s.currentTime)
+  return <TranscriptEditor {...props} currentTime={currentTime} />
 }

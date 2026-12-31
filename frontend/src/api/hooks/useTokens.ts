@@ -40,12 +40,21 @@ export async function setTokenTiming(
   )
 }
 
-/** `PATCH /tokens/{id}/highlight`: a display-only flag. */
-export async function setTokenHighlight(tokenId: string, isHighlighted: boolean): Promise<Token> {
+/** `POST /tokens/highlight`: highlight (or clear) every visible word from
+ * `startTokenId` to `endTokenId` in one atomic request — all of them change
+ * or none do. Returns the range's words afterwards. */
+export async function setRangeHighlight(input: {
+  startTokenId: string
+  endTokenId: string
+  isHighlighted: boolean
+}): Promise<Token[]> {
   return unwrap(
-    await api.PATCH('/tokens/{token_id}/highlight', {
-      params: { path: { token_id: tokenId } },
-      body: { is_highlighted: isHighlighted },
+    await api.POST('/tokens/highlight', {
+      body: {
+        start_token_id: input.startTokenId,
+        end_token_id: input.endTokenId,
+        is_highlighted: input.isHighlighted,
+      },
     }),
   )
 }

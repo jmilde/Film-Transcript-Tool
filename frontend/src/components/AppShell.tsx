@@ -136,20 +136,21 @@ export function AppShell() {
     <div className="app-bg relative flex h-screen flex-col overflow-hidden text-text">
       {/* Decorative only — kept out of the accessible tree and out of the
           way of pointer events so they never intercept clicks on the real
-          chrome sitting above them. */}
+          chrome sitting above them. Deliberately static: the frosted panels
+          above blur whatever is behind them, so a moving blob made the
+          browser re-blur every panel on every frame, even with the app idle
+          — a steady drain on laptop batteries. */}
       <div
         aria-hidden="true"
-        className="animate-float pointer-events-none absolute -left-24 top-10 size-96 rounded-full bg-brand/20 blur-3xl"
+        className="pointer-events-none absolute -left-24 top-10 size-96 rounded-full bg-brand/20 blur-3xl"
       />
       <div
         aria-hidden="true"
-        className="animate-float pointer-events-none absolute right-0 top-1/3 size-[28rem] rounded-full bg-info/15 blur-3xl"
-        style={{ animationDuration: '14s', animationDirection: 'reverse' }}
+        className="pointer-events-none absolute right-0 top-1/3 size-[28rem] rounded-full bg-info/15 blur-3xl"
       />
       <div
         aria-hidden="true"
-        className="animate-float pointer-events-none absolute bottom-0 left-1/3 size-80 rounded-full bg-brand/10 blur-3xl"
-        style={{ animationDuration: '9s' }}
+        className="pointer-events-none absolute bottom-0 left-1/3 size-80 rounded-full bg-brand/10 blur-3xl"
       />
       <header className="relative flex items-center gap-4 border-b border-glass-line bg-glass-strong px-6 py-3 backdrop-blur-xl">
         <Link to="/" className="flex items-center gap-2.5 whitespace-nowrap hover:opacity-80">
