@@ -43,14 +43,21 @@ def enqueue_reembed(
 
     Edits to one transcript arrive in parallel (the editor saves paragraphs
     concurrently), so the look-up-then-insert below runs under a row lock on
-    the transcript: concurrent callers queue up behind it instead of each
-    seeing "nothing pending" and inserting a job of their own. Duplicates
+    the transcript (``FOR NO KEY UPDATE``, see below): concurrent callers
+    queue up behind it instead of each seeing "nothing pending" and
+    inserting a job of their own. Duplicates
     can still exist from before this lock, or from a failed job retried back
     to pending, so every pending job is updated rather than assuming one —
     a duplicate costs one extra re-embed, never a failed edit.
     """
+    # FOR NO KEY UPDATE, not FOR UPDATE: an edit that inserted tokens already
+    # holds a FOR KEY SHARE lock on this row (the tokens' foreign key), and
+    # FOR UPDATE conflicts with another edit's key-share lock — two parallel
+    # edits would each wait on the other until Postgres aborts one as a
+    # deadlock. NO KEY UPDATE still serializes callers here against each
+    # other, but not against those foreign-key locks.
     transcript = session.execute(
-        select(Transcript).where(Transcript.id == transcript_id).with_for_update()
+        select(Transcript).where(Transcript.id == transcript_id).with_for_update(key_share=True)
     ).scalar_one_or_none()
     if transcript is None:
         return None

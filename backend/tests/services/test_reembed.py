@@ -218,3 +218,42 @@ def test_concurrent_edits_queue_a_single_job(
             )
         ).scalars()
         assert len(list(jobs)) == 1
+
+
+def test_concurrent_edits_that_insert_tokens_do_not_deadlock(
+    engine: Engine, committed_transcript: uuid.UUID
+) -> None:
+    # An edit that inserts tokens holds a FOR KEY SHARE lock on the transcript
+    # row (the tokens' foreign key) before it schedules the re-embed. Two such
+    # edits in parallel must still both succeed: the scheduling lock may not
+    # conflict with the other edit's key-share lock, or each waits on the
+    # other and Postgres aborts one with a deadlock.
+    sessions = [Session(engine), Session(engine)]
+    try:
+        for session in sessions:
+            session.execute(
+                select(Transcript.id)
+                .where(Transcript.id == committed_transcript)
+                .with_for_update(read=True, key_share=True)
+            )
+
+        def edit(session: Session) -> None:
+            schedule_reembed(session, committed_transcript)
+            session.commit()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for future in [pool.submit(edit, session) for session in sessions]:
+                future.result(timeout=10)
+    finally:
+        for session in sessions:
+            session.close()
+
+    with Session(engine) as session:
+        jobs = session.execute(
+            select(ProcessingJob).where(
+                ProcessingJob.type == JobType.GENERATE_EMBEDDINGS,
+                ProcessingJob.status == JobStatus.PENDING,
+                ProcessingJob.result["transcript_id"].astext == str(committed_transcript),
+            )
+        ).scalars()
+        assert len(list(jobs)) == 1
