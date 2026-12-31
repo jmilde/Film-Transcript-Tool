@@ -83,8 +83,7 @@ def update_token_timing(
     words around it, in order."""
     tokens = set_token_timing(db, token, payload.start_time, payload.end_time, user_id=user.id)
     db.commit()
-    for changed in tokens:
-        db.refresh(changed)
+    # No per-token refresh: see `replace`.
     return [_token_read(changed) for changed in tokens]
 
 
@@ -138,8 +137,10 @@ def replace(
     tokens = replace_range(db, context.start, context.end, context.text, user_id=user.id)
     schedule_reembed(db, context.start.transcript_id)
     db.commit()
-    for token in tokens:
-        db.refresh(token)
+    # No per-token refresh: every field `TokenRead` returns was set in Python
+    # (ids included) and survives the commit (`expire_on_commit=False`). A
+    # refresh was one SELECT per word, and a paragraph can be a whole
+    # single-speaker transcript — thousands of round trips per save.
     return [_token_read(token) for token in tokens]
 
 

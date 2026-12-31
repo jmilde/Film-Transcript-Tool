@@ -10,7 +10,7 @@ from app.models.video import Video
 from app.services.transcripts import create_transcript_from_normalized
 from app.transcription.normalize import normalize
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from tests.transcription.deepgram_fixture import load_deepgram_sample
@@ -463,3 +463,40 @@ def test_highlight_range_viewer_forbidden(
     )
 
     assert resp.status_code == 403
+
+
+def test_replace_range_query_count_does_not_grow_with_words(
+    auth_client: TestClient, db_session: Session, user: User
+) -> None:
+    # A single-speaker transcript is one editor paragraph, so a save can
+    # return thousands of words. Answering must not cost a query per word.
+    transcript = _seed(db_session, user)
+    first = _segment_tokens(db_session, transcript, 0)
+    second = _segment_tokens(db_session, transcript, 1)
+    words = " ".join(f"word{i}" for i in range(200))
+    statements = 0
+
+    def count(*_args: object) -> None:
+        nonlocal statements
+        statements += 1
+
+    # As the app's sessions are (`SessionLocal`); the fixture's default would
+    # reload every token after the commit and hide what the route does.
+    db_session.expire_on_commit = False
+    connection = db_session.connection()
+    event.listen(connection, "after_cursor_execute", count)
+    try:
+        resp = auth_client.post(
+            "/tokens/replace",
+            json={
+                "start_token_id": str(first[0].id),
+                "end_token_id": str(second[-1].id),
+                "text": words,
+            },
+        )
+    finally:
+        event.remove(connection, "after_cursor_execute", count)
+
+    assert resp.status_code == 200
+    assert len(resp.json()) == 200
+    assert statements < 50
