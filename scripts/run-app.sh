@@ -2,7 +2,8 @@
 # Starts the API, worker, and frontend together through honcho (Procfile.dev);
 # Ctrl+C stops all three. Assumes backend/.env is configured. If it points at
 # the local Docker dev DB, that container is started and migrated first;
-# any other database must already be up (a pending migration only warns).
+# any other database must already be up (a pending migration only warns,
+# unless MIGRATE=1 is set, which `make run-latest` does).
 set -eo pipefail  # no -u: nvm.sh reads unset variables
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,15 +41,24 @@ case "$DB_HOSTPORT" in
     (cd "$ROOT/backend" && alembic upgrade head)
     ;;
   *)
-    # Anything else (e.g. hosted Supabase) is never migrated implicitly — just
-    # fail fast if it's unreachable and warn if it's behind.
-    if ! CURRENT="$(cd "$ROOT/backend" && alembic current 2>/dev/null | awk '{print $1}')"; then
-      echo "Cannot reach the database at $DB_HOSTPORT — is it running?" >&2
-      exit 1
-    fi
-    HEADS="$(cd "$ROOT/backend" && alembic heads 2>/dev/null | awk '{print $1}')"
-    if [ "$CURRENT" != "$HEADS" ]; then
-      echo "WARNING: database at $DB_HOSTPORT is not at the latest migration ($CURRENT vs $HEADS) — run \`make migrate\`." >&2
+    # Anything else (e.g. hosted Supabase) is migrated only when asked
+    # (MIGRATE=1, from `make run-latest`).
+    if [ "${MIGRATE:-}" = "1" ]; then
+      echo "Applying migrations to the database at $DB_HOSTPORT…"
+      if ! (cd "$ROOT/backend" && alembic upgrade head); then
+        echo "Migrating the database at $DB_HOSTPORT failed — is it running?" >&2
+        exit 1
+      fi
+    else
+      # Otherwise just fail fast if it's unreachable and warn if it's behind.
+      if ! CURRENT="$(cd "$ROOT/backend" && alembic current 2>/dev/null | awk '{print $1}')"; then
+        echo "Cannot reach the database at $DB_HOSTPORT — is it running?" >&2
+        exit 1
+      fi
+      HEADS="$(cd "$ROOT/backend" && alembic heads 2>/dev/null | awk '{print $1}')"
+      if [ "$CURRENT" != "$HEADS" ]; then
+        echo "WARNING: database at $DB_HOSTPORT is not at the latest migration ($CURRENT vs $HEADS) — run \`make migrate\` or \`make run-latest\`." >&2
+      fi
     fi
     ;;
 esac

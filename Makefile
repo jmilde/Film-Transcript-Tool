@@ -22,7 +22,7 @@ TEST_DB_URL := postgresql+psycopg://postgres:postgres@localhost:5443/postgres
 .DEFAULT_GOAL := help
 .PHONY: help install db-up db-down db-wipe db-test-up db-test-down db-migrate migrate dev-down \
 	test test-all test-integration lint lint-fix format format-check typecheck check check-all \
-	run run-backend run-worker cleanup-existing openapi fe-install run-frontend fe-build fe-lint fe-test fe-check
+	run run-latest run-backend run-worker cleanup-existing openapi fe-install run-frontend fe-build fe-lint fe-test fe-check
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -94,6 +94,17 @@ check-all: lint format-check typecheck test-all ## Full quality gate INCLUDING l
 
 run: ## Run backend, worker, and frontend together via honcho (Procfile.dev); Ctrl+C stops all three (starts + migrates the local dev DB if .env points at it)
 	./scripts/run-app.sh
+
+# The pull happens here rather than inside run-app.sh: bash reads a script as
+# it runs, so pulling a change to run-app.sh from within itself could execute
+# a mix of old and new lines.
+run-latest: ## Like `run`, but first `git pull` and migrate whatever DB .env points at (hosted included)
+	@if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then \
+		echo "Pulling latest changes…"; git pull --ff-only; \
+	else \
+		echo "Current branch has no upstream — skipping git pull."; \
+	fi
+	MIGRATE=1 ./scripts/run-app.sh
 
 run-backend: ## Run the FastAPI dev server with autoreload (http://localhost:8000)
 	$(UV) run uvicorn app.main:app --reload
