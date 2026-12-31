@@ -386,3 +386,28 @@ def test_a_timing_that_ends_before_it_starts_is_rejected(db_session: Session, us
 
     with pytest.raises(TokenTimingInvalidError):
         set_token_timing(db_session, there, 2.0, 1.0, user_id=user.id)
+
+
+def test_a_save_narrowed_to_real_timed_anchors_times_like_a_full_one(
+    db_session: Session, user: User
+) -> None:
+    # The editor saves only the changed stretch of a paragraph, widened over
+    # typed (estimated) words to a real-timed word on each side. That must
+    # time the typed words exactly as saving the whole paragraph does.
+    full = _seed(db_session, user)
+    narrow = _seed(db_session, user)
+    for transcript in (full, narrow):
+        _replace(db_session, user, transcript, 0, 4, "Hello there. a b c How are you?")
+
+    _replace(db_session, user, full, 0, 7, "Hello there. a b c d How are you?")
+    # Anchors: "there." (index 1) and "How" (index 5), the real-timed words
+    # around the typed run.
+    _replace(db_session, user, narrow, 1, 5, "there. a b c d How")
+
+    def timings(transcript: Transcript) -> list[tuple[str, float, float]]:
+        return [
+            (t.original_text, t.start_time, t.end_time) for t in _visible(db_session, transcript)
+        ]
+
+    assert _text(db_session, narrow) == "Hello there. a b c d How are you?"
+    assert timings(narrow) == timings(full)

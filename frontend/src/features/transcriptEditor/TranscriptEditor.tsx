@@ -42,6 +42,8 @@ import { formatTime } from '../player/format'
 import { speakerLabel } from '../transcript/speakerLabel'
 import { SpeakerBar } from '../transcript/SpeakerBar'
 import { normalizeText, transcriptToDoc } from './transcriptDoc'
+import { fullRange, locateStretch, narrowRange, paragraphWords } from './narrowSave'
+import type { SaveRange } from './narrowSave'
 import {
   joinParagraphs,
   setBlockSpeaker,
@@ -193,9 +195,11 @@ function wordsIn(editor: Editor, from: number, to: number): WordRange[] {
  *
  * Text: the user types freely; ~1s after typing stops, each paragraph whose
  * text differs from what the server last confirmed is saved as one
- * range-replace bounded by its first/last token ids. The server diffs old vs
- * new words, so unchanged words keep their tokens and timing. Responses only
- * re-apply token marks, never text, so the cursor doesn't move.
+ * range-replace over just its changed words, bounded by an unchanged word on
+ * each side (see `narrowSave.ts`; the whole paragraph when no anchor can be
+ * trusted). The server diffs old vs new words, so unchanged words keep their
+ * tokens and timing. Responses only re-apply token marks, never text, so the
+ * cursor doesn't move.
  *
  * Structure: Enter, joining paragraphs, and speaker changes first save any
  * pending text, then call the segment endpoints, then rebuild the document
@@ -265,6 +269,10 @@ export function TranscriptEditor({
     void saveAll()
   }
   const pending = useRef(new Map<string, Promise<void>>())
+  // Paragraph keys whose token marks may be stale (a save response arrived
+  // after the words it covered were typed over), so their next save sends
+  // the whole paragraph rather than trusting a mark as an anchor.
+  const needsFullSave = useRef(new Set<string>())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorRef = useRef<Editor | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -331,11 +339,22 @@ export function TranscriptEditor({
       const text = normalizeText(node.textContent)
       if (text === savedText || pending.current.has(key) || !firstTokenId || !lastTokenId) return
       setStatus('saving')
+      // Only the changed stretch, unless this paragraph's marks can't be
+      // trusted to name the right anchor tokens (see `reconcile`).
+      const words = paragraphWords(node)
+      const bounds = { firstTokenId, lastTokenId }
+      const range = needsFullSave.current.has(key)
+        ? fullRange(words, bounds)
+        : narrowRange(words, savedText ? savedText.split(' ') : [], bounds)
       const request = callbacks.current
-        .replaceRange({ startTokenId: firstTokenId, endTokenId: lastTokenId, text })
+        .replaceRange({
+          startTokenId: range.startTokenId,
+          endTokenId: range.endTokenId,
+          text: range.text,
+        })
         .then((tokens) => {
           failed.current.delete(key)
-          reconcile(key, text, tokens)
+          reconcile(key, text, range, tokens)
         })
         .catch((error: unknown) => {
           failed.current.set(key, failureKind(error))
@@ -402,8 +421,12 @@ export function TranscriptEditor({
     return false
   }
 
-  /** Folds a save response back in without touching text or selection. */
-  function reconcile(key: string, sent: string, tokens: Token[]) {
+  /** Folds a save response back in without touching text or selection:
+   * the sent stretch's words get the response's token marks, wherever that
+   * stretch is now. If typing meanwhile changed the stretch itself, its marks
+   * can't be matched up, so the paragraph's next save is a whole-paragraph
+   * one (which needs no anchors) — every saved word must end up marked. */
+  function reconcile(key: string, sent: string, range: SaveRange, tokens: Token[]) {
     const editor = editorRef.current
     if (!editor || editor.isDestroyed) return
     const { state } = editor
@@ -415,39 +438,48 @@ export function TranscriptEditor({
     const node = state.doc.child(state.doc.resolve(pos).index())
     const tokenType = state.schema.marks.token
     const tr = state.tr
-    // An emptied paragraph has no visible tokens left; keep its old bounds,
-    // which the server accepts for typing words back into it.
+    // The paragraph's bounding tokens change only if the range reached its
+    // edge. An emptied paragraph has no visible tokens left; keep its old
+    // bounds, which the server accepts for typing words back into it.
     tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,
-      firstTokenId: tokens[0]?.id ?? node.attrs.firstTokenId,
-      lastTokenId: tokens[tokens.length - 1]?.id ?? node.attrs.lastTokenId,
+      firstTokenId: (range.touchesStart && tokens[0]?.id) || node.attrs.firstTokenId,
+      lastTokenId: (range.touchesEnd && tokens[tokens.length - 1]?.id) || node.attrs.lastTokenId,
       savedText: sent,
     })
-    const current = normalizeText(node.textContent)
-    if (current === sent && tokens.length > 0) {
-      const start = pos + 1
-      tr.removeMark(start, start + node.content.size, tokenType)
-      let i = 0
-      for (const match of node.textContent.matchAll(/\S+/g)) {
-        const token = tokens[i++]
-        if (!token) break
-        const from = start + (match.index ?? 0)
-        tr.addMark(
-          from,
-          from + match[0].length,
-          tokenType.create({
-            id: token.id,
-            start: token.start_time,
-            end: token.end_time,
-            segmentId: token.segment_id,
-            highlighted: token.is_highlighted,
-            estimated: token.timing_source === 'estimated',
-          }),
-        )
+    const words = paragraphWords(node)
+    const at = locateStretch(
+      sent ? sent.split(' ') : [],
+      words.map((w) => w.text),
+      range.first,
+      range.last,
+    )
+    const count = range.last - range.first + 1
+    if (at === null || tokens.length !== count) {
+      if (tokens.length > 0) needsFullSave.current.add(key)
+    } else {
+      needsFullSave.current.delete(key)
+      if (count > 0) {
+        const start = pos + 1
+        tr.removeMark(start + words[at].from, start + words[at + count - 1].to, tokenType)
+        tokens.forEach((token, i) => {
+          const word = words[at + i]
+          tr.addMark(
+            start + word.from,
+            start + word.to,
+            tokenType.create({
+              id: token.id,
+              start: token.start_time,
+              end: token.end_time,
+              segmentId: token.segment_id,
+              highlighted: token.is_highlighted,
+              estimated: token.timing_source === 'estimated',
+            }),
+          )
+        })
       }
-    } else if (current !== sent) {
-      schedule()
     }
+    if (normalizeText(node.textContent) !== sent) schedule()
     tr.setMeta('addToHistory', false).setMeta(FROM_SERVER, true).setMeta(REINDEX_META, true)
     editor.view.dispatch(tr)
     callbacks.current.onSaved?.()

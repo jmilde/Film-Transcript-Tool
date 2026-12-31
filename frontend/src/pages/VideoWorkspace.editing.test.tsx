@@ -8,6 +8,7 @@ import type { Editor } from '@tiptap/core'
 import { server } from '../test/server'
 import { AuthProvider } from '../auth/AuthProvider'
 import { VideoWorkspace } from './VideoWorkspace'
+import { paragraphWords } from '../features/transcriptEditor/narrowSave'
 
 const VIDEO_ID = '00000000-0000-0000-0000-0000000000v1'
 const PROJECT_ID = '00000000-0000-0000-0000-0000000000p1'
@@ -34,7 +35,7 @@ interface FakeSegment {
 }
 
 /** A tiny stateful stand-in for the backend's transcript endpoints. */
-function fakeBackend(words: string[]) {
+function fakeBackend(words: string[], options: { replaceDelayMs?: number } = {}) {
   let n = 0
   const id = (p: string) => `${p}-${++n}`
   const seg: FakeSegment = {
@@ -57,6 +58,7 @@ function fakeBackend(words: string[]) {
   const segments: FakeSegment[] = [seg]
   const errors: string[] = []
   let highlightRequests = 0
+  const replaceBodies: { start_token_id: string; end_token_id: string; text: string }[] = []
   const flat = () => segments.flatMap((s) => s.tokens)
   const transcript = () => ({
     id: TRANSCRIPT_ID,
@@ -79,6 +81,8 @@ function fakeBackend(words: string[]) {
         end_token_id: string
         text: string
       }
+      replaceBodies.push(body)
+      if (options.replaceDelayMs) await new Promise((r) => setTimeout(r, options.replaceDelayMs))
       const all = flat()
       const a = all.findIndex((t) => t.id === body.start_token_id)
       const b = all.findIndex((t) => t.id === body.end_token_id)
@@ -167,7 +171,7 @@ function fakeBackend(words: string[]) {
       return HttpResponse.json(range)
     }),
   )
-  return { segments, errors, highlightRequests: () => highlightRequests }
+  return { segments, errors, replaceBodies, highlightRequests: () => highlightRequests }
 }
 
 function baseHandlers() {
@@ -397,4 +401,60 @@ describe('editing around paragraph breaks against a stateful server', () => {
     expect(fake.errors).toEqual([])
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
+
+  it('saves only the changed words of a long single-speaker paragraph', async () => {
+    baseHandlers()
+    const words = Array.from({ length: 2000 }, (_, i) => `w${i}`)
+    const fake = fakeBackend(words, { replaceDelayMs: 300 })
+    renderWorkspace()
+    const editor = (await editorRoot()).editor
+    expect(editor.state.doc.childCount).toBe(1)
+
+    const replaceWord = (word: string, by: string) => {
+      let from = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === word) from = pos
+      })
+      expect(from).toBeGreaterThan(0)
+      editor.commands.insertContentAt({ from, to: from + word.length }, by)
+    }
+    const serverText = () => fake.segments.flatMap((s) => s.tokens.map((t) => t.text)).join(' ')
+    const editorText = () => editor.state.doc.textContent.split(/\s+/).filter(Boolean).join(' ')
+    // Saved, and nothing left to save: "Saved" alone also shows in the gap
+    // before a debounced save fires.
+    const settled = () =>
+      waitFor(
+        () => {
+          expect(screen.getByTestId('save-status')).toHaveTextContent('Saved')
+          const node = editor.state.doc.child(0)
+          expect(node.attrs.savedText === editorText()).toBe(true)
+        },
+        { timeout: 10000 },
+      )
+
+    replaceWord('w1000', 'cambio')
+    await settled()
+    expect(fake.replaceBodies).toHaveLength(1)
+    expect(fake.replaceBodies[0].text).toBe('w999 cambio w1001')
+
+    // A second edit far away while a save is in flight, then one right next
+    // to the in-flight stretch (its marks can't be matched up afterwards, so
+    // the paragraph is saved whole once, then narrow again).
+    replaceWord('w500', 'otro')
+    await new Promise((r) => setTimeout(r, 1100))
+    replaceWord('w1500', 'lejos')
+    replaceWord('w501', 'junto')
+    await settled()
+    replaceWord('w1700', 'final')
+    await settled()
+
+    expect(fake.errors).toEqual([])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(serverText() === editorText()).toBe(true)
+    // Every word carries exactly its own token again.
+    expect(paragraphWords(editor.state.doc.child(0)).filter((w) => !w.tokenId)).toEqual([])
+    const sizes = fake.replaceBodies.map((b) => b.text.split(' ').length)
+    expect(sizes[sizes.length - 1]).toBeLessThan(10)
+    expect(sizes.filter((n) => n > 10).length).toBeLessThanOrEqual(1)
+  }, 40000)
 })
